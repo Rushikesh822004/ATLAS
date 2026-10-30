@@ -1,0 +1,92 @@
+name: ATLAS Continuous Integration & Verification
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  backend-lint-and-test:
+    name: Backend CI (Python 3.11)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: atlas_test
+          POSTGRES_USER: atlas_user
+          POSTGRES_PASSWORD: test_password
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Ruff Linting
+        working-directory: backend
+        run: |
+          ruff check app
+
+      - name: Run Pytest Test Suite
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://atlas_user:test_password@localhost:5432/atlas_test
+          DATABASE_SYNC_URL: postgresql+psycopg2://atlas_user:test_password@localhost:5432/atlas_test
+          REDIS_URL: redis://localhost:6379/0
+          CELERY_BROKER_URL: redis://localhost:6379/1
+          SECRET_KEY: ci-secret-key-for-testing-purposes-min-32-chars
+          ENVIRONMENT: test
+        run: |
+          pytest -v app/tests/unit
+
+  frontend-check:
+    name: Frontend CI (Node 20)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile=false
+
+      - name: TypeScript Typecheck
+        working-directory: frontend
+        run: pnpm run typecheck
+
+      - name: Build Verification
+        working-directory: frontend
+        run: pnpm run build

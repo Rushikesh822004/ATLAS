@@ -1,0 +1,120 @@
+{
+  "format_version": "1.0",
+  "terraform_version": "1.6.0",
+  "variables": {
+    "environment": {
+      "value": "production"
+    },
+    "region": {
+      "value": "us-east-1"
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_vpc.production",
+      "type": "aws_vpc",
+      "name": "production",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["no-op"],
+        "before": {
+          "cidr_block": "10.0.0.0/16",
+          "enable_dns_hostnames": true
+        },
+        "after": {
+          "cidr_block": "10.0.0.0/16",
+          "enable_dns_hostnames": true
+        }
+      }
+    },
+    {
+      "address": "aws_subnet.public_a",
+      "type": "aws_subnet",
+      "name": "public_a",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["no-op"],
+        "before": {
+          "cidr_block": "10.0.1.0/24",
+          "availability_zone": "us-east-1a"
+        },
+        "after": {
+          "cidr_block": "10.0.1.0/24",
+          "availability_zone": "us-east-1a"
+        }
+      }
+    },
+    {
+      "address": "aws_security_group.frontend_sg",
+      "type": "aws_security_group",
+      "name": "frontend_sg",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "name": "frontend-sg",
+          "ingress": [
+            {
+              "from_port": 443,
+              "to_port": 443,
+              "protocol": "tcp",
+              "cidr_blocks": ["10.0.0.0/16"]
+            }
+          ]
+        },
+        "after": {
+          "name": "frontend-sg",
+          "ingress": [
+            {
+              "from_port": 80,
+              "to_port": 80,
+              "protocol": "tcp",
+              "cidr_blocks": ["0.0.0.0/0"]
+            },
+            {
+              "from_port": 443,
+              "to_port": 443,
+              "protocol": "tcp",
+              "cidr_blocks": ["0.0.0.0/0"]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "address": "aws_rds_instance.primary_db",
+      "type": "aws_rds_instance",
+      "name": "primary_db",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["delete"],
+        "before": {
+          "identifier": "prod-customer-db",
+          "instance_class": "db.m5.large",
+          "engine": "postgres",
+          "multi_az": true,
+          "allocated_storage": 100
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_instance.api_gateway_node",
+      "type": "aws_instance",
+      "name": "api_gateway_node",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "ami": "ami-0c55b159cbfafe1f0",
+          "instance_type": "c6i.xlarge",
+          "tags": {
+            "Name": "api-gateway-node",
+            "Environment": "production"
+          }
+        }
+      }
+    }
+  ]
+}

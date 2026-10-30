@@ -1,0 +1,77 @@
+# Git ignore patterns for ATLAS
+
+# ─────────────────────────────────────────────
+# Secrets — NEVER commit these
+# ─────────────────────────────────────────────
+.env
+.env.local
+.env.production
+*.pem
+*.key
+*.p12
+
+# ─────────────────────────────────────────────
+# Python
+# ─────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+venv/
+.venv/
+
+# ─────────────────────────────────────────────
+# Node.js / Frontend
+# ─────────────────────────────────────────────
+node_modules/
+dist/
+.pnpm-debug.log
+*.tsbuildinfo
+
+# ─────────────────────────────────────────────
+# Terraform
+# ─────────────────────────────────────────────
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform.lock.hcl
+terraform.tfvars
+*.auto.tfvars
+
+# ─────────────────────────────────────────────
+# Docker
+# ─────────────────────────────────────────────
+.dockerignore
+
+# ─────────────────────────────────────────────
+# IDEs
+# ─────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ─────────────────────────────────────────────
+# Logs
+# ─────────────────────────────────────────────
+*.log
+logs/
+
+# ─────────────────────────────────────────────
+# Uploads
+# ─────────────────────────────────────────────
+backend/uploads/
+
