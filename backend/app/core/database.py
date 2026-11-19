@@ -13,13 +13,19 @@ from app.core.config import get_settings
 
 settings = get_settings()
 
+# Engine keyword arguments: support both PostgreSQL pool options and SQLite
+engine_kwargs: dict = {"echo": settings.DEBUG}
+if "sqlite" not in settings.DATABASE_URL:
+    engine_kwargs.update({
+        "pool_size": settings.DATABASE_POOL_SIZE,
+        "max_overflow": settings.DATABASE_MAX_OVERFLOW,
+        "pool_pre_ping": True,
+    })
+
 # Async engine for application use
 engine = create_async_engine(
     settings.DATABASE_URL,
-    pool_size=settings.DATABASE_POOL_SIZE,
-    max_overflow=settings.DATABASE_MAX_OVERFLOW,
-    pool_pre_ping=True,          # Detect stale connections
-    echo=settings.DEBUG,         # Log SQL only in debug mode
+    **engine_kwargs,
 )
 
 # Session factory

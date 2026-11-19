@@ -28,20 +28,20 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
 
     # ── Security ─────────────────────────────────────────────────────────────
-    SECRET_KEY: str
+    SECRET_KEY: str = "atlas-dev-secret-key-CHANGE-IN-PRODUCTION-at-least-32-chars"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ALGORITHM: str = "HS256"
 
     # ── Database ─────────────────────────────────────────────────────────────
-    DATABASE_URL: str
-    DATABASE_SYNC_URL: str
+    DATABASE_URL: str = "postgresql+asyncpg://atlas_user:atlas_secret_change_in_production@localhost:5432/atlas"
+    DATABASE_SYNC_URL: str = "postgresql+psycopg2://atlas_user:atlas_secret_change_in_production@localhost:5432/atlas"
     DATABASE_POOL_SIZE: int = 10
     DATABASE_MAX_OVERFLOW: int = 20
 
     # ── Redis ─────────────────────────────────────────────────────────────────
-    REDIS_URL: str
-    CELERY_BROKER_URL: str
+    REDIS_URL: str = "redis://:atlas_redis_secret@localhost:6379/0"
+    CELERY_BROKER_URL: str = "redis://:atlas_redis_secret@localhost:6379/1"
 
     # ── CORS ─────────────────────────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:3000"

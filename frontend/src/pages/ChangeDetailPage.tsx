@@ -2,9 +2,10 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowLeft, AlertTriangle, ShieldAlert, Server,
-  GitBranch, CheckCircle, XCircle, Clock, Info
+  GitBranch, CheckCircle, XCircle, Clock, Info, Network
 } from 'lucide-react'
 import { changesApi } from '@/services/api'
+import { DependencyGraphView } from '@/components/graph/DependencyGraphView'
 import { cn, timeAgo, changeStatusConfig, severityBadgeClass, formatDate } from '@/utils'
 import type { RiskFinding, Severity } from '@/types'
 
@@ -149,6 +150,23 @@ export function ChangeDetailPage() {
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Interactive Dependency Graph & Blast Radius */}
+          {assessment?.dependency_graph && (
+            <div className="atlas-card p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-gray-200 flex items-center gap-2">
+                  <Network className="w-4 h-4 text-indigo-400" />
+                  Infrastructure Dependency Topology & Blast Radius
+                </h2>
+                <span className="text-[11px] text-gray-500">React Flow Interactive Engine</span>
+              </div>
+              <DependencyGraphView
+                topology={assessment.dependency_graph as any}
+                highlightedBlastRadius={Object.keys(assessment.blast_radius || {})}
+              />
             </div>
           )}
 

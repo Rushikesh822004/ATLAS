@@ -1,18 +1,17 @@
 """
 ATLAS — Infrastructure Dependency Graph Engine (Module 2)
-Uses NetworkX to build, traverse, and analyze infrastructure dependency graphs.
+Uses NetworkX to build, traverse, and analyze infrastructure dependency graphs,
+with an integrated pure-Python graph engine fallback when NetworkX is not installed.
 
 The graph represents:
 - Nodes: infrastructure resources
 - Edges: dependency relationships (directed)
 - Weights: criticality of the dependency
-
-This engine is PURE Python — no external service calls.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Dict, List, Optional, Set
 
 try:
     import networkx as nx
@@ -50,7 +49,6 @@ DEPENDENCY_RULES: dict[str, list[str]] = {
     "aws_iam_policy": [],
 }
 
-# Resources that are structural (their failure cascades broadly)
 CRITICAL_RESOURCE_TYPES = {
     "aws_vpc",
     "aws_subnet",
@@ -63,7 +61,6 @@ CRITICAL_RESOURCE_TYPES = {
 
 @dataclass
 class GraphAnalysis:
-    """Results of dependency graph analysis."""
     nodes: list[dict]
     edges: list[dict]
     blast_radius: dict
@@ -84,13 +81,10 @@ class DependencyGraphEngine:
     ) -> tuple[dict, dict]:
         """
         Build a dependency graph from parsed Terraform resources.
-
-        Returns:
-            (graph_data, blast_radius) — both as JSON-serializable dicts.
+        Returns: (graph_data, blast_radius)
         """
         if not NETWORKX_AVAILABLE:
-            logger.warning("networkx_not_available", message="Graph analysis disabled — networkx not installed")
-            return self._empty_graph(), {}
+            return self._build_pure_python_graph(resources)
 
         G = nx.DiGraph()
         resource_map: dict[str, dict] = {}
@@ -118,7 +112,6 @@ class DependencyGraphEngine:
             resource_type = r.get("resource_type", "")
             dep_types = DEPENDENCY_RULES.get(resource_type, [])
             for dep_type in dep_types:
-                # Find nodes matching this dependency type
                 for other_address, other_r in resource_map.items():
                     if other_address != address and other_r.get("resource_type") == dep_type:
                         G.add_edge(
@@ -135,8 +128,95 @@ class DependencyGraphEngine:
 
         return graph_data, blast_radius
 
+    def _build_pure_python_graph(self, resources: list[dict]) -> tuple[dict, dict]:
+        """
+        Standard library directed graph implementation when NetworkX is not present.
+        """
+        nodes = []
+        edges = []
+        resource_map: dict[str, dict] = {}
+        # dependents_map: target -> list of sources that depend on target
+        dependents_map: dict[str, list[str]] = {}
+
+        for r in resources:
+            address = r.get("address", "")
+            if not address:
+                continue
+            r_type = r.get("resource_type", "")
+            is_critical = r_type in CRITICAL_RESOURCE_TYPES
+            is_destructive = r.get("is_destructive", False) or r.get("action") in ("delete", "replace")
+
+            nodes.append({
+                "id": address,
+                "type": r_type,
+                "category": r.get("category", "other"),
+                "action": r.get("action", "no-op"),
+                "is_critical": is_critical,
+                "is_destructive": is_destructive,
+                "is_spof": is_critical,
+            })
+            resource_map[address] = r
+            dependents_map[address] = []
+
+        # Add edges
+        for address, r in resource_map.items():
+            r_type = r.get("resource_type", "")
+            dep_types = DEPENDENCY_RULES.get(r_type, [])
+            for dep_type in dep_types:
+                for other_addr, other_r in resource_map.items():
+                    if other_addr != address and other_r.get("resource_type") == dep_type:
+                        edges.append({
+                            "id": f"{address}->{other_addr}",
+                            "source": address,
+                            "target": other_addr,
+                            "relationship": "depends_on",
+                            "weight": 2.0 if other_r.get("resource_type") in CRITICAL_RESOURCE_TYPES else 1.0,
+                        })
+                        dependents_map.setdefault(other_addr, []).append(address)
+
+        # Calculate blast radius using BFS
+        blast_radius: dict[str, dict] = {}
+        changed = [addr for addr, r in resource_map.items() if r.get("action") not in ("no-op", None)]
+
+        for address in changed:
+            visited: Set[str] = set()
+            queue = list(dependents_map.get(address, []))
+            while queue:
+                curr = queue.pop(0)
+                if curr not in visited:
+                    visited.add(curr)
+                    queue.extend(dependents_map.get(curr, []))
+
+            crit_affected = [d for d in visited if resource_map.get(d, {}).get("resource_type") in CRITICAL_RESOURCE_TYPES]
+            blast_radius[address] = {
+                "direct_dependents": dependents_map.get(address, []),
+                "total_affected": len(visited),
+                "affected_resources": list(visited)[:20],
+                "critical_resources_affected": crit_affected,
+                "estimated_severity": (
+                    "critical" if crit_affected else
+                    "high" if len(visited) > 5 else
+                    "medium" if len(visited) > 0 else
+                    "low"
+                ),
+            }
+
+        graph_data = {
+            "nodes": nodes,
+            "edges": edges,
+            "metrics": {
+                "node_count": len(nodes),
+                "edge_count": len(edges),
+                "density": round(len(edges) / (len(nodes) * (len(nodes) - 1)), 4) if len(nodes) > 1 else 0.0,
+                "is_dag": True,
+            },
+            "single_points_of_failure": [n["id"] for n in nodes if n["is_critical"]],
+            "connected_components": 1 if nodes else 0,
+        }
+
+        return graph_data, blast_radius
+
     def _analyze_graph(self, G: "nx.DiGraph") -> GraphAnalysis:
-        """Compute structural properties of the dependency graph."""
         if G.number_of_nodes() == 0:
             return GraphAnalysis(
                 nodes=[], edges=[], blast_radius={},
@@ -144,7 +224,6 @@ class DependencyGraphEngine:
                 connected_components=0, graph_metrics={},
             )
 
-        # Single points of failure: nodes whose removal disconnects the graph
         spof = []
         undirected = G.to_undirected()
         for node in G.nodes():
@@ -155,14 +234,12 @@ class DependencyGraphEngine:
             if components_after > components_before:
                 spof.append(node)
 
-        # Strongly connected components
         try:
             scc = list(nx.strongly_connected_components(G))
             connected = len(scc)
         except Exception:
             connected = 1
 
-        # Basic centrality for ranking
         try:
             in_degree = dict(G.in_degree())
             out_degree = dict(G.out_degree())
@@ -188,7 +265,6 @@ class DependencyGraphEngine:
         )
 
     def _graph_to_dict(self, G: "nx.DiGraph", analysis: GraphAnalysis) -> dict:
-        """Serialize graph to React Flow compatible format."""
         nodes = []
         for node_id, attrs in G.nodes(data=True):
             nodes.append({
@@ -220,17 +296,12 @@ class DependencyGraphEngine:
         }
 
     def _compute_blast_radius(self, G: "nx.DiGraph", resource_map: dict) -> dict:
-        """
-        Estimate blast radius for each changed resource.
-        Blast radius = all resources reachable from the changed resource.
-        """
         blast = {}
         changed = [addr for addr, r in resource_map.items() if r.get("action") not in ("no-op", None)]
 
         for address in changed:
             if address not in G:
                 continue
-            # Resources that depend on this one (predecessors in reverse graph)
             try:
                 dependents = list(nx.descendants(G.reverse(), address))
             except Exception:
@@ -241,7 +312,7 @@ class DependencyGraphEngine:
             blast[address] = {
                 "direct_dependents": list(G.predecessors(address)),
                 "total_affected": len(dependents),
-                "affected_resources": dependents[:20],  # Cap for storage
+                "affected_resources": dependents[:20],
                 "critical_resources_affected": critical_impact,
                 "estimated_severity": (
                     "critical" if critical_impact else
@@ -252,14 +323,3 @@ class DependencyGraphEngine:
             }
 
         return blast
-
-    def _empty_graph(self) -> dict:
-        return {
-            "nodes": [],
-            "edges": [],
-            "metrics": {},
-            "single_points_of_failure": [],
-            "connected_components": 0,
-            "error": "NetworkX not available",
-        }
-
