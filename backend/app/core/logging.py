@@ -28,6 +28,11 @@ def setup_logging(log_level: str = "INFO", environment: str = "development") -> 
     Configure logging for ATLAS.
     """
     if STRUCTLOG_AVAILABLE:
+        logging.basicConfig(
+            format="%(message)s",
+            stream=sys.stdout,
+            level=logging.getLevelName(log_level.upper()),
+        )
         shared_processors: list[Processor] = [
             structlog.contextvars.merge_contextvars,
             structlog.stdlib.add_logger_name,
@@ -54,7 +59,7 @@ def setup_logging(log_level: str = "INFO", environment: str = "development") -> 
                 logging.getLevelName(log_level.upper())
             ),
             context_class=dict,
-            logger_factory=structlog.PrintLoggerFactory(sys.stdout),
+            logger_factory=structlog.stdlib.LoggerFactory(),
             cache_logger_on_first_use=True,
         )
     else:
