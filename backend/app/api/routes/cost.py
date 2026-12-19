@@ -1,44 +1,70 @@
 """
 ATLAS — Cost Intelligence API Routes (Module 8)
-Endpoints for pre-deployment cost estimation, anomaly detection, and right-sizing.
+Endpoints for pre-deployment cost estimation, region selection, anomaly detection, and right-sizing.
 """
 from __future__ import annotations
 
-from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.auth import get_current_user
 from app.core.database import get_db
-from app.models import ChangeRequest, User
-from app.services.cost.cost_engine import CostIntelligenceEngine
+from app.models import AWSConnection, ChangeRequest, User
+from app.services.aws.client_factory import AWSClientFactory
+from app.services.cost.cost_engine import REGION_COST_MULTIPLIERS, CostIntelligenceEngine
+from app.services.cost.pricing_providers import AWSCostExplorerProvider
 
 router = APIRouter(prefix="/cost")
 
 
 @router.get("/summary", summary="Platform Cost Summary")
 async def cost_summary(
+    region: str = Query(default="us-east-1", description="AWS reference region"),
+    change_id: UUID | None = Query(default=None, description="Optional specific change ID"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Returns platform-wide estimated monthly cloud expenditure across latest changes.
+    Returns estimated monthly & hourly cloud expenditure for the selected or latest change
+    within the caller's tenant.
     """
+    tenant_id = getattr(current_user, "tenant_id", "default")
     engine = CostIntelligenceEngine()
-    result = await db.execute(
-        select(ChangeRequest).order_by(ChangeRequest.created_at.desc()).limit(1)
-    )
-    latest_change = result.scalar_one_or_none()
 
-    if latest_change and latest_change.parsed_changes:
-        resources = latest_change.parsed_changes.get("resources", [])
-        report = engine.analyze_plan_cost(resources)
+    stmt = select(ChangeRequest).where(
+        ChangeRequest.tenant_id == tenant_id,
+        ChangeRequest.is_active_revision.is_(True),
+    )
+    if change_id:
+        stmt = stmt.where(ChangeRequest.id == change_id)
+    else:
+        stmt = stmt.order_by(ChangeRequest.created_at.desc()).limit(1)
+
+    result = await db.execute(stmt)
+    target_change = result.scalar_one_or_none()
+    if change_id and not target_change:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Change request not found")
+
+    if target_change and target_change.parsed_changes:
+        resources = target_change.parsed_changes.get("resources", [])
+        report = engine.analyze_plan_cost(resources, region=region)
         return {
+            "change_id": str(target_change.id),
+            "change_title": target_change.title,
+            "region": report.region,
+            "available_regions": list(REGION_COST_MULTIPLIERS.keys()),
             "total_estimated_monthly": report.total_monthly_after,
+            "total_estimated_hourly": report.total_hourly_after,
             "monthly_net_delta": report.monthly_net_delta,
+            "hourly_net_delta": report.hourly_net_delta,
             "currency": report.currency,
+            "pricing_mode": report.pricing_mode,
             "pricing_source": report.pricing_source,
+            "retrieved_at": report.retrieved_at,
+            "metadata": report.metadata,
             "anomalies": report.anomalies,
             "rightsizing_recommendations": report.rightsizing_recommendations,
             "breakdown": [
@@ -47,7 +73,11 @@ async def cost_summary(
                     "resource_type": item.resource_type,
                     "action": item.action,
                     "monthly_cost": item.monthly_cost_after,
+                    "hourly_cost": item.hourly_cost_after,
                     "monthly_delta": item.monthly_delta,
+                    "rate_known": item.rate_known,
+                    "price_status": item.price_status,
+                    "pricing_mode": item.pricing_mode,
                     "notes": item.notes,
                 }
                 for item in report.items
@@ -55,10 +85,18 @@ async def cost_summary(
         }
 
     return {
+        "change_id": None,
+        "change_title": None,
+        "region": region if region in REGION_COST_MULTIPLIERS else "us-east-1",
+        "available_regions": list(REGION_COST_MULTIPLIERS.keys()),
         "total_estimated_monthly": 0.0,
+        "total_estimated_hourly": 0.0,
         "monthly_net_delta": 0.0,
+        "hourly_net_delta": 0.0,
         "currency": "USD",
-        "pricing_source": "AWS US-East-1 Reference Estimates",
+        "pricing_mode": "STATIC CATALOG ESTIMATE",
+        "pricing_source": "AWS US-East-1 Reference Estimates (730 hrs/mo)",
+        "metadata": {"baseline_catalog_date": "2024-11-15", "is_current_live_billing": False},
         "anomalies": [],
         "rightsizing_recommendations": [],
         "breakdown": [],
@@ -67,27 +105,44 @@ async def cost_summary(
 
 @router.get("/changes/{change_id}", summary="Cost Analysis for Specific Change Request")
 async def change_cost_analysis(
-    change_id: str,
+    change_id: UUID,
+    region: str = Query(default="us-east-1"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """
-    Computes exact line-item monthly cost variance for a specific Terraform change.
-    """
-    change = await db.get(ChangeRequest, change_id)
+    """Computes line-item monthly & hourly cost variance for a specific tenant Change Request."""
+    tenant_id = getattr(current_user, "tenant_id", "default")
+    result = await db.execute(
+        select(ChangeRequest).where(
+            ChangeRequest.id == change_id,
+            ChangeRequest.tenant_id == tenant_id,
+        )
+    )
+    change = result.scalar_one_or_none()
     if not change:
-        raise HTTPException(status_code=404, detail="Change request not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Change request not found",
+        )
 
     resources = change.parsed_changes.get("resources", []) if change.parsed_changes else []
     engine = CostIntelligenceEngine()
-    report = engine.analyze_plan_cost(resources)
+    report = engine.analyze_plan_cost(resources, region=region)
 
     return {
         "change_id": str(change.id),
+        "region": report.region,
         "total_monthly_before": report.total_monthly_before,
         "total_monthly_after": report.total_monthly_after,
         "monthly_net_delta": report.monthly_net_delta,
+        "total_hourly_before": report.total_hourly_before,
+        "total_hourly_after": report.total_hourly_after,
+        "hourly_net_delta": report.hourly_net_delta,
         "percentage_change": report.percentage_change,
+        "pricing_mode": report.pricing_mode,
+        "pricing_source": report.pricing_source,
+        "retrieved_at": report.retrieved_at,
+        "metadata": report.metadata,
         "anomalies": report.anomalies,
         "rightsizing_recommendations": report.rightsizing_recommendations,
         "items": [
@@ -98,8 +153,47 @@ async def change_cost_analysis(
                 "cost_before": i.monthly_cost_before,
                 "cost_after": i.monthly_cost_after,
                 "delta": i.monthly_delta,
+                "hourly_cost_before": i.hourly_cost_before,
+                "hourly_cost_after": i.hourly_cost_after,
+                "rate_known": i.rate_known,
+                "price_status": i.price_status,
+                "pricing_mode": i.pricing_mode,
                 "notes": i.notes,
             }
             for i in report.items
         ],
     }
+
+
+@router.get("/actual-billing", summary="Query Actual AWS Cost Explorer Billing (Read-Only)")
+async def get_actual_aws_billing(
+    connection_id: UUID | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Returns actual 30-day AWS Cost Explorer spending if a validated AWS connection is active.
+    Otherwise returns explicit NOT CONNECTED status and never substitutes simulated numbers.
+    """
+    tenant_id = getattr(current_user, "tenant_id", "default")
+    stmt = select(AWSConnection).where(AWSConnection.tenant_id == tenant_id)
+    if connection_id:
+        stmt = stmt.where(AWSConnection.id == connection_id)
+    else:
+        stmt = stmt.where(AWSConnection.status == "connected").order_by(AWSConnection.last_validated_at.desc()).limit(1)
+
+    res = await db.execute(stmt)
+    conn = res.scalar_one_or_none()
+    if not conn:
+        return AWSCostExplorerProvider().fetch_last_30_days(None)
+
+    check = AWSClientFactory().create_and_validate_session(
+        region=conn.region,
+        connection_mode=conn.connection_mode,
+        role_arn=conn.role_arn,
+        external_id=conn.external_id,
+    )
+    if not check.connected or check.session is None:
+        return AWSCostExplorerProvider().fetch_last_30_days(None)
+
+    return AWSCostExplorerProvider().fetch_last_30_days(check.session)

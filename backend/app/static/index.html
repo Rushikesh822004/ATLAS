@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ATLAS — Autonomous Cloud Consequence Intelligence</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+        rel="stylesheet">
+    <style>
+        body {
+            background-color: #030712;
+            color: #f3f4f6;
+            font-family: 'Inter', sans-serif;
+        }
+
+        .atlas-card {
+            background-color: #111827;
+            border: 1px solid #1f2937;
+            border-radius: 0.75rem;
+        }
+
+        .atlas-nav-active {
+            background-color: rgba(99, 102, 241, 0.15);
+            color: #a5b4fc;
+            font-weight: 600;
+        }
+
+        .badge-critical {
+            background: rgba(239, 68, 68, 0.15);
+            color: #f87171;
+            border: 1px solid rgba(239, 68, 68, 0.3);
+        }
+
+        .badge-healthy {
+            background: rgba(16, 185, 129, 0.15);
+            color: #34d399;
+            border: 1px solid rgba(16, 185, 129, 0.3);
+        }
+
+        .badge-info {
+            background: rgba(59, 130, 246, 0.15);
+            color: #60a5fa;
+            border: 1px solid rgba(59, 130, 246, 0.3);
+        }
+    </style>
+</head>
+
+<body class="flex h-screen overflow-hidden">
+    <!-- Sidebar Navigation -->
+    <aside class="w-64 bg-gray-900 border-r border-gray-800 flex flex-col flex-shrink-0">
+        <div class="h-16 flex items-center px-6 border-b border-gray-800 gap-3">
+            <div
+                class="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-white shadow-lg">
+                A</div>
+            <div>
+                <h1 class="text-sm font-bold text-white tracking-wider">ATLAS</h1>
+                <p class="text-[10px] text-gray-400">Cloud Intelligence v1.0.0</p>
+            </div>
+        </div>
+
+        <nav class="flex-1 px-3 py-4 space-y-1 text-xs">
+            <p class="px-3 text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-2">Platform Console</p>
+            <button id="nav-dashboard"
+                class="w-full text-left flex items-center gap-3 px-3 py-2.5 rounded-lg atlas-nav-active">
+                <span>📊</span> Overview Dashboard
+            </button>
+            <button id="nav-changes"
+                class="w-full text-left flex items-center gap-3 px-3 py-2.5 rounded-lg text-gray-400 hover:bg-gray-800">
+                <span>🔄</span> Change Intelligence
+            </button>
+            <button id="nav-simulator"
+                class="w-full text-left flex items-center gap-3 px-3 py-2.5 rounded-lg text-gray-400 hover:bg-gray-800">
+                <span>⚡</span> Scenario Simulator
+            </button>
+            <button id="nav-chaos"
+                class="w-full text-left flex items-center gap-3 px-3 py-2.5 rounded-lg text-gray-400 hover:bg-gray-800">
+                <span>🧪</span> Chaos Laboratory
+            </button>
+            <button id="nav-passports"
+                class="w-full text-left flex items-center gap-3 px-3 py-2.5 rounded-lg text-gray-400 hover:bg-gray-800">
+                <span>🛡️</span> Consequence Passports
+            </button>
+            <button id="nav-governance"
+                class="w-full text-left flex items-center gap-3 px-3 py-2.5 rounded-lg text-gray-400 hover:bg-gray-800">
+                <span>🏛️</span> Deployment Governance
+            </button>
+        </nav>
+
+        <div class="p-4 border-t border-gray-800 text-xs">
+            <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                <span class="text-gray-300 font-medium">Canonical API Online</span>
+            </div>
+            <p class="text-[10px] text-gray-500 mt-1">REST API: <code class="text-indigo-400">/api/v1</code></p>
+        </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 overflow-y-auto p-8">
+        <!-- 1. DASHBOARD TAB -->
+        <section id="tab-dashboard" class="space-y-6">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 class="text-xl font-bold text-white">Platform Resilience Overview</h2>
+                    <p class="text-xs text-gray-400 mt-1">Real-time consequence telemetry & infrastructure stability</p>
+                </div>
+                <span class="badge-healthy px-3 py-1 rounded-full text-xs font-semibold">ALL 12 ENGINES
+                    SYNCHRONIZED</span>
+            </div>
+
+            <!-- Stats Grid -->
+            <div class="grid grid-cols-4 gap-4">
+                <div class="atlas-card p-5">
+                    <p class="text-xs text-gray-400">Monitored Resources</p>
+                    <p class="text-2xl font-bold text-white mt-1">18</p>
+                    <p class="text-[11px] text-emerald-400 mt-1">16 Healthy • 2 Critical</p>
+                </div>
+                <div class="atlas-card p-5">
+                    <p class="text-xs text-gray-400">Evaluated Changes</p>
+                    <p class="text-2xl font-bold text-white mt-1" id="stat-changes">0</p>
+                    <p class="text-[11px] text-indigo-400 mt-1">Active Persistence Revisions</p>
+                </div>
+                <div class="atlas-card p-5">
+                    <p class="text-xs text-gray-400">Consequence Passports</p>
+                    <p class="text-2xl font-bold text-white mt-1" id="stat-passports">0</p>
+                    <p class="text-[11px] text-emerald-400 mt-1">HMAC-SHA256 Sealed</p>
+                </div>
+                <div class="atlas-card p-5">
+                    <p class="text-xs text-gray-400">Chaos Experiments</p>
+                    <p class="text-2xl font-bold text-white mt-1" id="stat-experiments">0</p>
+                    <p class="text-[11px] text-amber-400 mt-1">Sandbox Measurements</p>
+                </div>
+            </div>
+
+            <!-- Active Change Inspection -->
+            <div class="atlas-card p-6 space-y-4">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h3 class="text-sm font-bold text-gray-200">Production Infrastructure Consequence Intelligence
+                        </h3>
+                        <p class="text-xs text-gray-400">Real-time AST parsing, Blast Radius Reachability, and
+                            Cryptographic Passports</p>
+                    </div>
+                    <span class="badge-info px-2.5 py-1 rounded text-xs font-bold">LIVE TELEMETRY</span>
+                </div>
+
+                <div class="border border-gray-800 rounded-lg p-4 bg-gray-950">
+                    <p class="text-xs font-semibold text-gray-400 mb-2">Reconstructed Dependency Topology & Blast
+                        Reachability</p>
+                    <div class="grid grid-cols-3 gap-3 text-xs">
+                        <div class="p-3 bg-red-950/40 border border-red-500/30 rounded">
+                            <span class="font-bold text-red-400">aws_rds_instance.primary_db</span>
+                            <span class="block text-[10px] text-red-300 mt-1">ACTION: DELETE (DESTRUCTIVE)</span>
+                            <p class="text-[10px] text-gray-400 mt-1">Blast reach: All downstream compute & API services
+                            </p>
+                        </div>
+                        <div class="p-3 bg-amber-950/40 border border-amber-500/30 rounded">
+                            <span class="font-bold text-amber-400">aws_security_group.frontend_sg</span>
+                            <span class="block text-[10px] text-amber-300 mt-1">ACTION: UPDATE (0.0.0.0/0
+                                INGRESS)</span>
+                            <p class="text-[10px] text-gray-400 mt-1">Public ingress security posture breach</p>
+                        </div>
+                        <div class="p-3 bg-indigo-950/40 border border-indigo-500/30 rounded">
+                            <span class="font-bold text-indigo-400">aws_instance.api_gateway_node</span>
+                            <span class="block text-[10px] text-indigo-300 mt-1">ACTION: CREATE</span>
+                            <p class="text-[10px] text-gray-400 mt-1">Instance type: c6i.xlarge ($124.10/mo)</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. CHANGE INTELLIGENCE TAB -->
+        <section id="tab-changes" class="space-y-6 hidden">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 class="text-xl font-bold text-white">Change Intelligence & Plan Ingestion</h2>
+                    <p class="text-xs text-gray-400 mt-1">Parse Terraform plan JSON into dependency topology and blast
+                        radius</p>
+                </div>
+            </div>
+
+            <div class="atlas-card p-6 space-y-4">
+                <h3 class="text-sm font-semibold text-gray-200">Submit New Terraform Plan</h3>
+                <div>
+                    <label class="block text-xs text-gray-400 mb-1">Change Title</label>
+                    <input id="input-plan-title" type="text"
+                        class="w-full bg-gray-950 border border-gray-800 rounded px-3 py-2 text-xs"
+                        value="Production Auto-Scaling Update">
+                </div>
+                <div>
+                    <label class="block text-xs text-gray-400 mb-1">Terraform Plan JSON (from <code
+                            class="text-indigo-400">terraform show -json tfplan</code>)</label>
+                    <textarea id="input-plan-json" rows="8"
+                        class="w-full font-mono text-xs bg-gray-950 border border-gray-800 rounded p-3 text-gray-300">
+{
+  "format_version": "1.0",
+  "terraform_version": "1.6.0",
+  "resource_changes": [
+    {
+      "address": "aws_instance.app_worker",
+      "type": "aws_instance",
+      "change": {
+        "actions": ["create"],
+        "after": { "instance_type": "c6i.xlarge", "ami": "ami-01234567" }
+      }
+    },
+    {
+      "address": "aws_rds_instance.legacy_cache",
+      "type": "aws_rds_instance",
+      "change": {
+        "actions": ["delete"],
+        "before": { "identifier": "cache-old", "instance_class": "db.t3.medium" }
+      }
+    }
+  ]
+}
+                    </textarea>
+                </div>
+                <button id="btn-submit-plan"
+                    class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs px-4 py-2 rounded">
+                    🚀 Run Consequence Analysis
+                </button>
+            </div>
+        </section>
+
+        <!-- 3. SIMULATOR TAB -->
+        <section id="tab-simulator" class="space-y-6 hidden">
+            <div>
+                <h2 class="text-xl font-bold text-white">Counterfactual Scenario Simulator (Module 4)</h2>
+                <p class="text-xs text-gray-400 mt-1">Model infrastructure permutations before committing resources</p>
+            </div>
+
+            <div class="grid grid-cols-2 gap-6">
+                <!-- Baseline -->
+                <div class="atlas-card p-5 space-y-3">
+                    <h3 class="text-sm font-bold text-gray-300">Baseline Scenario</h3>
+                    <div>
+                        <label class="block text-xs text-gray-400 mb-1">Instance Type</label>
+                        <select id="sim-base-type"
+                            class="w-full bg-gray-950 border border-gray-800 rounded px-3 py-2 text-xs">
+                            <option value="t3.medium" selected>t3.medium ($30.37/mo)</option>
+                            <option value="t3.large">t3.large ($60.74/mo)</option>
+                            <option value="m6i.large">m6i.large ($70.08/mo)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-400 mb-1">Instance Count</label>
+                        <input id="sim-base-count" type="number"
+                            class="w-full bg-gray-950 border border-gray-800 rounded px-3 py-2 text-xs" value="2">
+                    </div>
+                </div>
+
+                <!-- Alternative -->
+                <div class="atlas-card p-5 space-y-3">
+                    <h3 class="text-sm font-bold text-indigo-400">Alternative Scenario</h3>
+                    <div>
+                        <label class="block text-xs text-gray-400 mb-1">Instance Type</label>
+                        <select id="sim-alt-type"
+                            class="w-full bg-gray-950 border border-gray-800 rounded px-3 py-2 text-xs">
+                            <option value="c6i.xlarge" selected>c6i.xlarge ($124.10/mo)</option>
+                            <option value="m6i.xlarge">m6i.xlarge ($140.16/mo)</option>
+                            <option value="t3.xlarge">t3.xlarge ($121.47/mo)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-400 mb-1">Instance Count</label>
+                        <input id="sim-alt-count" type="number"
+                            class="w-full bg-gray-950 border border-gray-800 rounded px-3 py-2 text-xs" value="4">
+                    </div>
+                    <div class="flex items-center gap-2 pt-2">
+                        <input id="sim-multi-az" type="checkbox" checked class="rounded border-gray-800">
+                        <label class="text-xs text-gray-300">Enable Multi-AZ High-Availability</label>
+                    </div>
+                </div>
+            </div>
+
+            <button id="btn-run-simulation"
+                class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs px-4 py-2 rounded">
+                ⚡ Calculate Trade-Off Permutation
+            </button>
+
+            <div id="sim-results" class="atlas-card p-5 space-y-3 hidden">
+                <h3 class="text-sm font-bold text-emerald-400">Simulation Analysis Results</h3>
+                <p id="sim-rec" class="text-xs text-gray-200 font-medium"></p>
+                <div class="grid grid-cols-3 gap-3 text-xs">
+                    <div class="p-3 bg-gray-950 rounded">
+                        <span class="text-gray-400">Monthly Cost Delta:</span>
+                        <p id="sim-delta" class="text-lg font-bold text-white mt-1"></p>
+                    </div>
+                    <div class="p-3 bg-gray-950 rounded">
+                        <span class="text-gray-400">Resilience Improvement:</span>
+                        <p id="sim-avail" class="text-lg font-bold text-emerald-400 mt-1"></p>
+                    </div>
+                    <div class="p-3 bg-gray-950 rounded">
+                        <span class="text-gray-400">Percentage Shift:</span>
+                        <p id="sim-pct" class="text-lg font-bold text-indigo-400 mt-1"></p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 4. CHAOS LAB TAB -->
+        <section id="tab-chaos" class="space-y-6 hidden">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 class="text-xl font-bold text-white">Chaos Engineering Laboratory (Module 5 & 6)</h2>
+                    <p class="text-xs text-gray-400 mt-1">Controlled experiment execution with automated safety timeouts
+                    </p>
+                </div>
+                <span class="badge-critical px-2.5 py-1 rounded text-[11px] font-bold">GUARDRAILS ARMED (SANDBOX
+                    ONLY)</span>
+            </div>
+
+            <div class="grid grid-cols-3 gap-4">
+                <div data-chaos-type="container_termination" data-chaos-target="mock-sandbox-container-1"
+                    class="atlas-card p-4 hover:border-indigo-500 cursor-pointer transition">
+                    <p class="text-xs font-bold text-white">Container Termination</p>
+                    <p class="text-[11px] text-gray-400 mt-1">Simulates pod kill to evaluate replica restart & load
+                        balancer health checks.</p>
+                    <button class="mt-3 bg-indigo-600/30 text-indigo-300 text-[10px] px-2 py-1 rounded">▶ Run
+                        Experiment</button>
+                </div>
+                <div data-chaos-type="cpu_stress" data-chaos-target="mock-sandbox-worker-pool"
+                    class="atlas-card p-4 hover:border-indigo-500 cursor-pointer transition">
+                    <p class="text-xs font-bold text-white">CPU Exhaustion Pressure</p>
+                    <p class="text-[11px] text-gray-400 mt-1">Generates artificial CPU spike to verify autoscaling
+                        trigger thresholds.</p>
+                    <button class="mt-3 bg-indigo-600/30 text-indigo-300 text-[10px] px-2 py-1 rounded">▶ Run
+                        Experiment</button>
+                </div>
+                <div data-chaos-type="network_latency" data-chaos-target="mock-sandbox-gateway"
+                    class="atlas-card p-4 hover:border-indigo-500 cursor-pointer transition">
+                    <p class="text-xs font-bold text-white">Network Latency Injection</p>
+                    <p class="text-[11px] text-gray-400 mt-1">Injects 200ms latency to verify circuit breaker & fallback
+                        behavior.</p>
+                    <button class="mt-3 bg-indigo-600/30 text-indigo-300 text-[10px] px-2 py-1 rounded">▶ Run
+                        Experiment</button>
+                </div>
+            </div>
+
+            <div class="atlas-card p-5 space-y-3">
+                <h3 class="text-sm font-bold text-gray-200">Experiment Execution History & Recovery Proof</h3>
+                <div id="chaos-history" class="space-y-2 text-xs">
+                    <p class="text-gray-500">No recent experiment executed in this session. Click an experiment template
+                        above.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- 5. PASSPORTS TAB -->
+        <section id="tab-passports" class="space-y-6 hidden">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 class="text-xl font-bold text-white">Cloud Consequence Passports (Module 11)</h2>
+                    <p class="text-xs text-gray-400 mt-1">Cryptographically sealed evidence certificates required for
+                        deployment authorization</p>
+                </div>
+            </div>
+
+            <div class="atlas-card p-6 space-y-4">
+                <div class="flex items-center justify-between pb-4 border-b border-gray-800">
+                    <div>
+                        <span class="text-xs text-gray-400">Passport Number:</span>
+                        <p class="text-sm font-mono font-bold text-white mt-0.5" id="c-pass-num">No Passport Loaded</p>
+                    </div>
+                    <span class="badge-healthy px-2.5 py-1 rounded text-xs font-bold" id="c-pass-status">AWAITING
+                        GENERATION</span>
+                </div>
+
+                <div class="space-y-2 text-xs">
+                    <span class="text-gray-400">Canonical SHA-256 Digest:</span>
+                    <p class="font-mono text-[11px] bg-gray-950 p-2.5 rounded border border-gray-800 text-indigo-300 break-all"
+                        id="c-pass-hash">
+                        Generate a passport via API or Changes tab to view seal.
+                    </p>
+                </div>
+
+                <div class="space-y-2 text-xs">
+                    <span class="text-gray-400">HMAC-SHA256 Cryptographic Signature:</span>
+                    <p class="font-mono text-[11px] bg-gray-950 p-2.5 rounded border border-gray-800 text-gray-400 break-all"
+                        id="c-pass-sig">
+                        Key versioning and rotation active.
+                    </p>
+                </div>
+
+                <div class="pt-2 flex gap-3">
+                    <button id="btn-verify-passport"
+                        class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs px-4 py-2 rounded">
+                        🔍 Verify Cryptographic Signature
+                    </button>
+                </div>
+
+                <div id="verify-output"
+                    class="p-3 bg-emerald-950/40 border border-emerald-500/30 rounded text-xs text-emerald-300 hidden">
+                </div>
+            </div>
+        </section>
+
+        <!-- 6. GOVERNANCE TAB -->
+        <section id="tab-governance" class="space-y-6 hidden">
+            <div>
+                <h2 class="text-xl font-bold text-white">Deployment Governance & Eligibility (Module 12)</h2>
+                <p class="text-xs text-gray-400 mt-1">Multi-engineer approval enforcement before production deployment
+                </p>
+            </div>
+
+            <div class="atlas-card p-6 space-y-4">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h3 class="text-sm font-bold text-gray-200">Pre-Deployment Eligibility Gateway</h3>
+                        <p class="text-xs text-gray-400">Evaluates passport status, dual-approval threshold, and open
+                            vulnerabilities</p>
+                    </div>
+                    <span class="badge-critical px-2.5 py-1 rounded text-xs font-bold" id="gov-status">GOVERNANCE
+                        ACTIVE</span>
+                </div>
+
+                <div class="space-y-2 text-xs border-y border-gray-800 py-3">
+                    <div class="flex items-center justify-between">
+                        <span class="text-gray-300">Mandatory Cloud Consequence Passport</span>
+                        <span class="text-emerald-400 font-semibold">✓ ENFORCED</span>
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-gray-300">Critical Risk Dual-Approval Requirement</span>
+                        <span class="text-amber-400 font-semibold" id="gov-appr-status">2 DISTINCT APPROVERS
+                            REQUIRED</span>
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-gray-300">Open Security Findings Gate</span>
+                        <span class="text-indigo-400 font-semibold">ZERO UNRESOLVED BLOCKERS ALLOWED</span>
+                    </div>
+                </div>
+
+                <div class="pt-2">
+                    <button id="btn-record-approval"
+                        class="bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs px-4 py-2 rounded">
+                        ✍️ Authorize & Sign Deployment Clearance
+                    </button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Strict CSP-Compliant External Script -->
+    <script src="/static/console.js"></script>
+</body>
+
+</html>

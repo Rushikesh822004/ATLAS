@@ -1,14 +1,25 @@
 """
 ATLAS Backend — Pydantic Schemas
-Request/Response validation models.
+Request/Response validation models for all 19 entities and 12 ATLAS modules.
 """
 from __future__ import annotations
 
+import enum
+import re
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
+
+EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def validate_email_address(v: str) -> str:
+    v = v.strip().lower()
+    if not EMAIL_REGEX.match(v):
+        raise ValueError("Invalid email address format")
+    return v
 
 
 # ─────────────────────────────────────────────
@@ -32,6 +43,22 @@ class PaginatedResponse(BaseModel):
     pages: int
 
 
+class MessageResponse(BaseModel):
+    message: str
+    detail: str | None = None
+
+
+# ─────────────────────────────────────────────
+# Enums
+# ─────────────────────────────────────────────
+
+class DebtStatus(enum.StrEnum):
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    RESOLVED = "resolved"
+    ACCEPTED = "accepted"
+
+
 # ─────────────────────────────────────────────
 # Auth Schemas
 # ─────────────────────────────────────────────
@@ -44,12 +71,27 @@ class TokenResponse(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: EmailStr
+    email: str = Field(..., max_length=255)
     password: str = Field(min_length=8)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return validate_email_address(v)
 
 
 class RefreshRequest(BaseModel):
     refresh_token: str
+
+
+class RevocationRequest(BaseModel):
+    refresh_token: str | None = None
+    all_sessions: bool | None = False
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8, max_length=100)
 
 
 # ─────────────────────────────────────────────
@@ -57,8 +99,13 @@ class RefreshRequest(BaseModel):
 # ─────────────────────────────────────────────
 
 class UserBase(BaseModel):
-    email: EmailStr
+    email: str = Field(..., max_length=255)
     full_name: str = Field(min_length=2, max_length=255)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return validate_email_address(v)
 
 
 class UserCreate(UserBase):
@@ -71,7 +118,7 @@ class UserResponse(UserBase):
     role: str
     is_active: bool
     created_at: datetime
-    last_login_at: Optional[datetime] = None
+    last_login_at: datetime | None = None
 
     model_config = {"from_attributes": True}
 
@@ -84,10 +131,10 @@ class SnapshotResponse(BaseModel):
     id: UUID
     name: str
     version: str
-    description: Optional[str]
+    description: str | None = None
     checksum: str
     captured_at: datetime
-    resource_count: Optional[int] = 0
+    resource_count: int | None = 0
 
     model_config = {"from_attributes": True}
 
@@ -98,7 +145,7 @@ class ResourceResponse(BaseModel):
     resource_id: str
     resource_name: str
     provider: str
-    region: Optional[str]
+    region: str | None = None
     health_status: str
     tags: dict = {}
 
@@ -111,8 +158,9 @@ class ResourceResponse(BaseModel):
 
 class ChangeRequestCreate(BaseModel):
     title: str = Field(min_length=3, max_length=255)
-    description: Optional[str] = None
+    description: str | None = None
     terraform_plan: dict = Field(description="Raw Terraform plan JSON")
+    force_reanalysis: bool | None = False
 
     @field_validator("terraform_plan")
     @classmethod
@@ -129,8 +177,12 @@ class ChangeRequestCreate(BaseModel):
 class ChangeRequestResponse(BaseModel):
     id: UUID
     title: str
-    description: Optional[str]
+    description: str | None = None
     status: str
+    is_active_revision: bool | None = True
+    revision_number: int | None = 1
+    raw_content_hmac: str | None = None
+    redacted_checksum: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -138,8 +190,9 @@ class ChangeRequestResponse(BaseModel):
 
 
 class ChangeRequestDetail(ChangeRequestResponse):
-    parsed_changes: dict
-    assessment: Optional["AssessmentResponse"] = None
+    parsed_changes: dict = {}
+    assessment: AssessmentResponse | None = None
+    passport: PassportResponse | None = None
 
 
 # ─────────────────────────────────────────────
@@ -152,8 +205,8 @@ class RiskFindingResponse(BaseModel):
     severity: str
     title: str
     description: str
-    evidence: dict
-    affected_resources: list
+    evidence: dict = {}
+    affected_resources: list = []
     confidence: float
     recommended_action: str
 
@@ -164,8 +217,9 @@ class AssessmentResponse(BaseModel):
     id: UUID
     risk_score: float
     risk_level: str
-    summary: dict
-    blast_radius: dict
+    summary: dict = {}
+    dependency_graph: dict | None = None
+    blast_radius: dict = {}
     risk_findings: list[RiskFindingResponse] = []
     assessed_at: datetime
 
@@ -195,8 +249,8 @@ class DashboardStats(BaseModel):
 
 class ServiceHealth(BaseModel):
     status: str
-    latency_ms: Optional[float] = None
-    details: Optional[str] = None
+    latency_ms: float | None = None
+    details: str | None = None
 
 
 class HealthResponse(BaseModel):
@@ -207,14 +261,111 @@ class HealthResponse(BaseModel):
     services: dict[str, ServiceHealth] = {}
 
 
+# ─────────────────────────────────────────────
+# Passport & Governance Schemas
+# ─────────────────────────────────────────────
+
 class PassportResponse(BaseModel):
     id: UUID
+    change_request_id: UUID | None = None
     passport_number: str
     version: str
     status: str
     content_hash: str
-    issued_at: Optional[datetime]
+    signature: str | None = None
+    issued_at: datetime | None = None
+    expires_at: datetime | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
 
+
+class MinimalVerificationResponse(BaseModel):
+    passport_number: str
+    status: str
+    is_valid: bool
+    content_hash: str
+    issued_at: datetime | None = None
+
+
+class ApprovalSubmission(BaseModel):
+    passport_id: UUID
+    decision: str  # "approved" | "rejected" | "conditional"
+    comments: str | None = None
+    conditions: dict = {}
+
+
+class ApprovalResponse(BaseModel):
+    id: UUID
+    passport_id: UUID
+    reviewer_id: UUID | None = None
+    decision: str
+    comments: str | None = None
+    decided_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+# ─────────────────────────────────────────────
+# Resilience Debt Schemas
+# ─────────────────────────────────────────────
+
+class DebtStatusUpdate(BaseModel):
+    status: DebtStatus
+    resolution_notes: str | None = None
+
+
+class ResilienceDebtResponse(BaseModel):
+    id: UUID
+    change_request_id: UUID | None = None
+    title: str
+    description: str
+    severity: str
+    evidence: dict = {}
+    affected_resources: list = []
+    suggested_remediation: str
+    owner: str | None = None
+    status: str
+    resolved_at: datetime | None = None
+    accepted_at: datetime | None = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+# ─────────────────────────────────────────────
+# Security Finding Schemas
+# ─────────────────────────────────────────────
+
+class SecurityFindingResponse(BaseModel):
+    id: UUID
+    change_request_id: UUID | None = None
+    check_id: str
+    title: str
+    description: str
+    severity: str
+    affected_resources: list = []
+    evidence: dict = {}
+    remediation: str
+    is_resolved: bool
+    found_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+# ─────────────────────────────────────────────
+# Simulation Schemas
+# ─────────────────────────────────────────────
+
+class SimulationScenarioResponse(BaseModel):
+    id: UUID
+    name: str
+    description: str | None = None
+    status: str
+    comparison_result: dict = {}
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+ChangeRequestDetail.model_rebuild()

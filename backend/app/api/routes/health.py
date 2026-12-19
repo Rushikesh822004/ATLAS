@@ -5,7 +5,7 @@ Provides liveness and readiness probes for orchestration systems.
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import text
@@ -42,7 +42,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
         status="healthy" if overall_healthy else "degraded",
         version=settings.APP_VERSION,
         environment=settings.ENVIRONMENT,
-        timestamp=datetime.now(timezone.utc),
+        timestamp=datetime.now(UTC),
         services=services,
     )
 
@@ -50,7 +50,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
 @router.get("/health/live", summary="Liveness Probe")
 async def liveness():
     """Simple liveness probe — returns 200 if the process is running."""
-    return {"status": "alive", "timestamp": datetime.now(timezone.utc).isoformat()}
+    return {"status": "alive", "timestamp": datetime.now(UTC).isoformat()}
 
 
 @router.get("/health/ready", summary="Readiness Probe")
@@ -58,7 +58,7 @@ async def readiness(db: AsyncSession = Depends(get_db)):
     """Readiness probe — returns 200 when the app can serve traffic."""
     try:
         await db.execute(text("SELECT 1"))
-        return {"status": "ready", "timestamp": datetime.now(timezone.utc).isoformat()}
+        return {"status": "ready", "timestamp": datetime.now(UTC).isoformat()}
     except Exception:
         from fastapi import HTTPException
         raise HTTPException(status_code=503, detail="Service not ready — database unavailable")

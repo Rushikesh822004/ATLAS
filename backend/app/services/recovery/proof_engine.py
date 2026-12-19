@@ -6,17 +6,26 @@ Measures:
 - Mean Time to Detect (MTTD)
 - Mean Time to Recover (MTTR)
 - Service availability percentage during fault injection
-- Recovery success rate
-- Recovery Objective (SLO/RTO/RPO) compliance
+- Failed & total request counts
+- Recovery Objective compliance (RTO, RPO, MTTD, Availability)
 
-Rule: Never fabricate successful recovery evidence.
+Rule: Clearly distinguish SIMULATED metrics from ISOLATED_SANDBOX telemetry.
+Never fabricate real evidence.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
+
+METRIC_EXPLANATIONS = {
+    "mttd": "Mean Time To Detect (MTTD): How quickly monitoring noticed the failure after it started.",
+    "mttr": "Mean Time To Recover (MTTR): How long it took the system to heal and serve traffic normally.",
+    "availability": "Availability (%): Percentage of requests that succeeded while the failure happened.",
+    "rto": "Recovery Time Objective (RTO): Maximum acceptable downtime threshold (must be >= MTTR).",
+    "rpo": "Recovery Point Objective (RPO): Maximum acceptable data loss window threshold.",
+}
 
 
 @dataclass
@@ -26,29 +35,27 @@ class RecoveryEvaluationResult:
     availability_percent: float
     success_rate: float
     objective_met: bool
-    breaches: List[str]
+    rto_compliant: bool
+    rpo_compliant: bool
+    breaches: list[str]
     compliance_summary: str
-    raw_metrics: Dict[str, Any]
+    raw_metrics: dict[str, Any]
 
 
 class RecoveryProofEngine:
     """
-    Evaluates measured experiment execution telemetry against declared RecoveryObjectives.
-    Produces auditable RecoveryEvidence.
+    Evaluates experiment execution telemetry against declared RecoveryObjectives.
+    Produces auditable RecoveryEvidence with clear RTO/RPO pass/fail indicators.
     """
 
     def evaluate_experiment(
         self,
         experiment: Any,
-        objective: Optional[Any] = None,
-        telemetry: Optional[Dict[str, Any]] = None,
+        objective: Any | None = None,
+        telemetry: dict[str, Any] | None = None,
     ) -> RecoveryEvaluationResult:
-        """
-        Calculates MTTD, MTTR, availability and objective compliance from real telemetry.
-        """
         data = telemetry or getattr(experiment, "observed_behavior", {}) or {}
 
-        # Extract measured times from telemetry or experiment record
         mttd = float(data.get("detection_time_seconds") or getattr(experiment, "detection_time_seconds", 0.0) or 0.0)
         mttr = float(data.get("recovery_time_seconds") or getattr(experiment, "recovery_time_seconds", 0.0) or 0.0)
 
@@ -59,59 +66,84 @@ class RecoveryProofEngine:
         success_rate = round((successful_requests / total_requests) * 100.0, 2) if total_requests > 0 else 0.0
         availability = float(data.get("availability_percent", success_rate))
 
-        breaches: List[str] = []
+        # Observed data-loss / staleness window (defaults to 0s when stateless / clean failover)
+        observed_rpo = float(data.get("rpo_seconds", 0.0) or 0.0)
+        is_simulated = bool(data.get("is_simulated", data.get("measurement_type", "SIMULATED") != "ISOLATED_SANDBOX"))
+
+        breaches: list[str] = []
         objective_met = True
+        rto_compliant = True
+        rpo_compliant = True
 
         if objective:
-            # Check MTTD SLO
-            max_mttd = getattr(objective, "max_mttd_seconds", 30.0)
+            max_mttd = float(getattr(objective, "max_mttd_seconds", 30.0))
             if mttd > max_mttd:
                 objective_met = False
                 breaches.append(
                     f"MTTD breach: Measured {mttd:.1f}s exceeds maximum threshold of {max_mttd:.1f}s"
                 )
 
-            # Check MTTR SLO
-            max_mttr = getattr(objective, "max_mttr_seconds", 60.0)
+            max_mttr = float(getattr(objective, "max_mttr_seconds", 60.0))
             if mttr > max_mttr:
                 objective_met = False
+                rto_compliant = False
                 breaches.append(
-                    f"MTTR breach: Measured {mttr:.1f}s exceeds maximum threshold of {max_mttr:.1f}s"
+                    f"RTO / MTTR breach: Measured {mttr:.1f}s exceeds maximum RTO threshold of {max_mttr:.1f}s"
                 )
 
-            # Check Availability SLO
-            min_avail = getattr(objective, "min_availability_percent", 99.0)
+            min_avail = float(getattr(objective, "min_availability_percent", 99.0))
             if availability < min_avail:
                 objective_met = False
                 breaches.append(
                     f"Availability breach: Observed {availability:.2f}% is below declared objective of {min_avail:.2f}%"
                 )
+
+            max_rpo = float(getattr(objective, "max_rpo_seconds", 300.0) or 300.0)
+            if observed_rpo > max_rpo:
+                objective_met = False
+                rpo_compliant = False
+                breaches.append(
+                    f"RPO breach: Data lag window {observed_rpo:.1f}s exceeds maximum RPO of {max_rpo:.1f}s"
+                )
         else:
             exp_res = getattr(experiment, "result", None)
             res_val = exp_res.value if hasattr(exp_res, "value") else str(exp_res or "")
+            if mttr > 60.0:
+                rto_compliant = False
+                objective_met = False
+                breaches.append(f"Default RTO breach: MTTR {mttr:.1f}s exceeds 60.0s baseline")
             if res_val.lower() == "failed" or availability < 95.0:
                 objective_met = False
                 breaches.append(f"Availability degraded below 95% baseline (Observed: {availability:.2f}%)")
 
+        mode_label = "SIMULATED" if is_simulated else "ISOLATED_SANDBOX"
         if objective_met:
             summary = (
-                f"Recovery Verified: MTTD={mttd:.1f}s, MTTR={mttr:.1f}s, Availability={availability:.2f}%. "
-                f"All SLO recovery objectives satisfied."
+                f"[{mode_label}] Recovery Verified: MTTD={mttd:.1f}s, MTTR={mttr:.1f}s, "
+                f"Availability={availability:.2f}% ({successful_requests}/{total_requests} requests succeeded). "
+                "RTO & RPO recovery objectives satisfied."
             )
         else:
             summary = (
-                f"Recovery SLO Violated: {len(breaches)} breach(es) detected. "
+                f"[{mode_label}] Recovery Objective Violated: {len(breaches)} breach(es) detected. "
                 + " | ".join(breaches)
             )
 
         raw_metrics = {
             "total_requests": total_requests,
             "failed_requests": failed_requests,
+            "successful_requests": successful_requests,
             "mttd_seconds": mttd,
             "mttr_seconds": mttr,
             "availability_percent": availability,
             "success_rate": success_rate,
-            "evaluated_at": datetime.now(timezone.utc).isoformat(),
+            "rpo_seconds": observed_rpo,
+            "rto_compliant": rto_compliant,
+            "rpo_compliant": rpo_compliant,
+            "is_simulated": is_simulated,
+            "measurement_mode": mode_label,
+            "explanations": METRIC_EXPLANATIONS,
+            "evaluated_at": datetime.now(UTC).isoformat(),
         }
 
         return RecoveryEvaluationResult(
@@ -120,6 +152,8 @@ class RecoveryProofEngine:
             availability_percent=availability,
             success_rate=success_rate,
             objective_met=objective_met,
+            rto_compliant=rto_compliant,
+            rpo_compliant=rpo_compliant,
             breaches=breaches,
             compliance_summary=summary,
             raw_metrics=raw_metrics,
@@ -129,7 +163,7 @@ class RecoveryProofEngine:
         self,
         experiment_id: UUID,
         evaluation: RecoveryEvaluationResult,
-        objective_id: Optional[UUID] = None,
+        objective_id: UUID | None = None,
     ) -> Any:
         from app.models import RecoveryEvidence
         return RecoveryEvidence(
@@ -141,5 +175,5 @@ class RecoveryProofEngine:
             success_rate=evaluation.success_rate,
             objective_met=evaluation.objective_met,
             raw_metrics=evaluation.raw_metrics,
-            recorded_at=datetime.now(timezone.utc),
+            recorded_at=datetime.now(UTC),
         )

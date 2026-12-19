@@ -1,11 +1,13 @@
 """
-ATLAS — Change Request Routes
-Upload and analyze Terraform plans.
+ATLAS — Change Request Routes (Module 01)
+Upload, analyze, list demo scenarios, and manage Terraform plans with dual-digest
+idempotency, revision tracking, and audit logging.
 """
 from __future__ import annotations
 
-import hashlib
 import json
+import uuid
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import select
@@ -16,14 +18,22 @@ from app.api.routes.auth import get_current_user
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.logging import get_logger
-from app.models import ChangeRequest, ChangeStatus, User
+from app.models import ChangeAssessment, ChangeRequest, ChangeStatus, User
 from app.schemas import ChangeRequestCreate, ChangeRequestDetail, ChangeRequestResponse
-from app.services.discovery.terraform_parser import TerraformPlanParser
+from app.services.audit import record_audit_event
 from app.services.consequence.analyzer import ConsequenceAnalyzer
+from app.services.demo_scenarios import DEMO_SCENARIOS
+from app.services.discovery.terraform_parser import TerraformPlanParser
 
 router = APIRouter(prefix="/changes")
 settings = get_settings()
 logger = get_logger(__name__)
+
+
+@router.get("/scenarios", summary="List Built-in Beginner Scenarios (A-E)")
+async def list_demo_scenarios(current_user: User = Depends(get_current_user)):
+    """Return realistic self-contained Terraform demonstration scenarios requiring zero AWS credentials."""
+    return {"scenarios": DEMO_SCENARIOS, "total": len(DEMO_SCENARIOS)}
 
 
 @router.get("/", response_model=list[ChangeRequestResponse], summary="List Changes")
@@ -31,8 +41,12 @@ async def list_changes(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = getattr(current_user, "tenant_id", "default")
     result = await db.execute(
-        select(ChangeRequest).order_by(ChangeRequest.created_at.desc()).limit(50)
+        select(ChangeRequest)
+        .where(ChangeRequest.tenant_id == tenant_id, ChangeRequest.is_active_revision.is_(True))
+        .order_by(ChangeRequest.created_at.desc())
+        .limit(50)
     )
     return result.scalars().all()
 
@@ -44,21 +58,57 @@ async def create_change(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Submit a Terraform plan for analysis.
-    The plan is parsed synchronously; analysis is queued as a background task.
+    Submit a Terraform plan JSON for parsing and full consequence analysis.
     """
-    # Parse the Terraform plan
     parser = TerraformPlanParser()
     try:
+        raw_hmac = parser.compute_raw_hmac(change_in.terraform_plan)
         parsed = parser.parse(change_in.terraform_plan)
+        redacted_checksum = parsed.get("redacted_checksum", "")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Failed to parse Terraform plan: {str(exc)}",
+            detail=f"Failed to parse Terraform plan JSON: {str(exc)}",
         )
 
+    tenant_id = getattr(current_user, "tenant_id", "default")
+
+    # Dual-Digest Idempotency Check
+    existing_stmt = select(ChangeRequest).where(
+        ChangeRequest.tenant_id == tenant_id,
+        ChangeRequest.created_by_id == current_user.id,
+        ChangeRequest.raw_content_hmac == raw_hmac,
+        ChangeRequest.is_active_revision.is_(True),
+    )
+    existing_res = await db.execute(existing_stmt)
+    existing = existing_res.scalar_one_or_none()
+
+    if existing and not change_in.force_reanalysis:
+        logger.info("idempotent_change_submission", change_id=str(existing.id), raw_hmac=raw_hmac)
+        return existing
+
+    if existing and change_in.force_reanalysis:
+        existing.is_active_revision = False
+        revision_number = existing.revision_number + 1
+        parent_change_id = existing.id
+    else:
+        revision_number = 1
+        parent_change_id = None
+
     change = ChangeRequest(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
         created_by_id=current_user.id,
+        parent_change_id=parent_change_id,
+        revision_number=revision_number,
+        is_active_revision=True,
+        raw_content_hmac=raw_hmac,
+        redacted_checksum=redacted_checksum,
         title=change_in.title,
         description=change_in.description,
         terraform_plan=change_in.terraform_plan,
@@ -69,17 +119,30 @@ async def create_change(
     await db.commit()
     await db.refresh(change)
 
-    logger.info("change_created", change_id=str(change.id), user_id=str(current_user.id))
+    logger.info("change_created", change_id=str(change.id), user_id=str(current_user.id), revision=revision_number)
 
-    # Trigger synchronous analysis (in Phase 2 this will be a Celery task)
+    # Execute Consequence Analysis synchronously
     try:
         change.status = ChangeStatus.ANALYZING
         await db.commit()
 
         analyzer = ConsequenceAnalyzer(db)
-        await analyzer.analyze(change)
+        assessment = await analyzer.analyze(change)
 
         change.status = ChangeStatus.ANALYZED
+        await record_audit_event(
+            db=db,
+            user=current_user,
+            action="change_analyzed",
+            resource_type="change_request",
+            resource_id=str(change.id),
+            after_state={
+                "title": change.title,
+                "risk_score": assessment.risk_score,
+                "risk_level": assessment.risk_level.value,
+                "revision": revision_number,
+            },
+        )
         await db.commit()
     except Exception as exc:
         logger.error("change_analysis_failed", change_id=str(change.id), error=str(exc))
@@ -95,47 +158,50 @@ async def create_change(
 async def upload_plan(
     title: str,
     file: UploadFile = File(...),
+    force_reanalysis: bool | None = False,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """
-    Upload a Terraform plan JSON file (from `terraform show -json tfplan`).
-    Maximum file size: 10MB.
-    """
-    # Validate file type
-    if not file.filename.endswith(".json"):
-        raise HTTPException(status_code=400, detail="Only JSON files are accepted")
+    """Upload a Terraform plan JSON file exported via `terraform show -json tfplan` (Max 10MB)."""
+    if not file.filename or not file.filename.lower().endswith(".json"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only Terraform plan '.json' files are accepted (export using `terraform show -json tfplan > tfplan.json`).",
+        )
 
-    # Read and size check
     content = await file.read()
     max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
     if len(content) > max_bytes:
         raise HTTPException(status_code=413, detail=f"File too large. Maximum: {settings.MAX_UPLOAD_SIZE_MB}MB")
 
-    # Parse JSON
     try:
         plan_json = json.loads(content)
     except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=422, detail=f"Invalid JSON: {exc}")
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid JSON syntax at line {exc.lineno}: {exc.msg}. Ensure the file is valid Terraform JSON, not raw .tf HCL.",
+        )
 
-    # Delegate to the main create endpoint logic
-    change_in = ChangeRequestCreate(title=title, terraform_plan=plan_json)
+    change_in = ChangeRequestCreate(title=title, terraform_plan=plan_json, force_reanalysis=force_reanalysis)
     return await create_change(change_in, db, current_user)
 
 
 @router.get("/{change_id}", response_model=ChangeRequestDetail, summary="Get Change Detail")
 async def get_change(
-    change_id: str,
+    change_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    tenant_id = getattr(current_user, "tenant_id", "default")
     result = await db.execute(
         select(ChangeRequest)
-        .where(ChangeRequest.id == change_id)
-        .options(selectinload(ChangeRequest.assessment))
+        .where(ChangeRequest.id == change_id, ChangeRequest.tenant_id == tenant_id)
+        .options(
+            selectinload(ChangeRequest.assessment).selectinload(ChangeAssessment.risk_findings),
+            selectinload(ChangeRequest.passport),
+        )
     )
     change = result.scalar_one_or_none()
     if not change:
         raise HTTPException(status_code=404, detail="Change request not found")
     return change
-

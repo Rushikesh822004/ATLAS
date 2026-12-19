@@ -75,3 +75,28 @@ logs/
 # ─────────────────────────────────────────────
 backend/uploads/
 
+# ─────────────────────────────────────────────
+# ATLAS Database Persistence & Secrets
+# ─────────────────────────────────────────────
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite*
+data/*.secret
+data/*.backup*
+data/backups/
+atlas_persistent.db
+*.db-wal
+*.db-shm
+
+# ─────────────────────────────────────────────
+# Local Backups & Test Artifacts
+# ─────────────────────────────────────────────
+ATLAS_BACKUP.zip
+.test_db/
+test_*.db
+test_migration_isolated.db
+docs/reference_media/
+report_images/
+frontend/test-results/
+

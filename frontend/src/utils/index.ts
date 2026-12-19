@@ -29,6 +29,24 @@ export function formatDate(dateString: string): string {
   }
 }
 
+/** Format an ISO timestamp in the user's local timezone */
+export function formatLocalDateTime(dateString?: string | null): string {
+  if (!dateString) return 'Unknown';
+  try {
+    const parsed = new Date(dateString);
+    if (Number.isNaN(parsed.getTime())) return 'Unknown';
+    return parsed.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return 'Unknown';
+  }
+}
+
 /** Map severity to Tailwind badge class */
 export function severityBadgeClass(severity: Severity | RiskLevel): string {
   const map: Record<string, string> = {

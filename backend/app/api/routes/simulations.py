@@ -1,37 +1,58 @@
 """
-ATLAS — Simulation API Routes (Module 4)
-Counterfactual scenario exploration and configuration comparison.
+ATLAS — Simulation API Routes (Module 04)
+Counterfactual scenario exploration, configuration comparison, and persisted scenario history.
 """
 from __future__ import annotations
 
-from typing import Optional
+import uuid
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.auth import get_current_user
-from app.models import User
+from app.core.database import get_db
+from app.models import ChangeRequest, SimulationScenario, User
+from app.schemas import SimulationScenarioResponse
 from app.services.simulation.simulator import CounterfactualSimulator
 
 router = APIRouter(prefix="/simulations")
 
 
 class ScenarioCompareRequest(BaseModel):
+    name: str | None = "Counterfactual Permutation"
+    change_request_id: UUID | None = None
     baseline_instance_type: str = Field(default="t3.medium")
     baseline_count: int = Field(default=2, ge=1, le=100)
     alternative_instance_type: str = Field(default="c6i.xlarge")
     alternative_count: int = Field(default=4, ge=1, le=100)
     multi_az: bool = Field(default=True)
+    persist: bool = Field(default=True)
 
 
 @router.post("/compare", summary="Compare Counterfactual Scenarios")
 async def compare_scenarios(
     req: ScenarioCompareRequest,
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
     Simulates and compares infrastructure permutations.
-    Calculates cost delta and modeled resilience gain.
+    Validates optional change_request_id belongs to current_user's tenant.
     """
+    tenant_id = getattr(current_user, "tenant_id", "default")
+    if req.change_request_id:
+        cr_res = await db.execute(
+            select(ChangeRequest).where(
+                ChangeRequest.id == req.change_request_id,
+                ChangeRequest.tenant_id == tenant_id,
+            )
+        )
+        if not cr_res.scalar_one_or_none():
+            raise HTTPException(status_code=404, detail="Associated change request not found")
+
     simulator = CounterfactualSimulator()
     result = simulator.compare_compute_scenario(
         baseline_instance_type=req.baseline_instance_type,
@@ -41,7 +62,7 @@ async def compare_scenarios(
         multi_az=req.multi_az,
     )
 
-    return {
+    comparison_dict = {
         "baseline": result.baseline_summary,
         "alternative": result.alternative_summary,
         "cost_difference_monthly": result.cost_difference_monthly,
@@ -49,7 +70,44 @@ async def compare_scenarios(
         "availability_improvement_score": result.availability_improvement_score,
         "recommendation": result.recommendation,
         "modeled_assumptions": result.modeled_assumptions,
+        "risk_changes": result.risk_changes,
     }
+
+    if req.persist:
+        scenario = SimulationScenario(
+            id=uuid.uuid4(),
+            change_request_id=req.change_request_id,
+            created_by_id=current_user.id,
+            name=req.name or "Compute Permutation Analysis",
+            description=f"Comparison of {req.baseline_count}x {req.baseline_instance_type} vs {req.alternative_count}x {req.alternative_instance_type}",
+            baseline_config={"instance_type": req.baseline_instance_type, "count": req.baseline_count},
+            alternative_config={"instance_type": req.alternative_instance_type, "count": req.alternative_count, "multi_az": req.multi_az},
+            comparison_result=comparison_dict,
+            status="completed",
+        )
+        db.add(scenario)
+        await db.commit()
+
+    return comparison_dict
+
+
+@router.get("/history", response_model=list[SimulationScenarioResponse], summary="List Persisted Simulation Scenarios")
+async def list_simulation_history(
+    change_request_id: UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Retrieves persisted simulation scenario records scoped strictly to caller's tenant."""
+    tenant_id = getattr(current_user, "tenant_id", "default")
+    query = (
+        select(SimulationScenario)
+        .outerjoin(User, SimulationScenario.created_by_id == User.id)
+        .where((User.tenant_id == tenant_id) | (SimulationScenario.created_by_id.is_(None)))
+    )
+    if change_request_id:
+        query = query.where(SimulationScenario.change_request_id == change_request_id)
+    result = await db.execute(query.order_by(SimulationScenario.created_at.desc()).limit(50))
+    return result.scalars().all()
 
 
 @router.get("/scenarios", summary="List Pre-configured Scenarios")
@@ -68,6 +126,12 @@ async def list_scenarios(current_user: User = Depends(get_current_user)):
                 "description": "Convert Single-AZ db.m5.large to Multi-AZ with automated failover",
                 "category": "database",
             },
+            {
+                "id": "scen-03",
+                "name": "Compute Sizing Cost Optimization",
+                "description": "Downsize 4x c6i.xlarge to 4x t3.xlarge for non-compute-bound services",
+                "category": "cost",
+            },
         ],
-        "total": 2,
+        "total": 3,
     }

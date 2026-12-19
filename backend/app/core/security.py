@@ -1,11 +1,11 @@
 """
 ATLAS Backend — Authentication & Token Management
-JWT-based authentication with refresh token support.
+JWT-based authentication with refresh token families, JTI tracking, and bcrypt hashing.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+import uuid
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from jose import JWTError, jwt
@@ -33,14 +33,15 @@ def hash_password(password: str) -> str:
 
 def create_access_token(
     subject: str | UUID,
-    expires_delta: Optional[timedelta] = None,
-    extra_claims: Optional[dict] = None,
+    expires_delta: timedelta | None = None,
+    extra_claims: dict | None = None,
+    jti: str | None = None,
 ) -> str:
     """
-    Create a signed JWT access token.
-    Subject is typically the user UUID.
+    Create a signed JWT access token with JTI.
+    Subject is the user UUID.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expire = now + (
         expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     )
@@ -49,6 +50,7 @@ def create_access_token(
         "iat": now,
         "exp": expire,
         "type": "access",
+        "jti": jti or uuid.uuid4().hex,
     }
     if extra_claims:
         payload.update(extra_claims)
@@ -56,18 +58,25 @@ def create_access_token(
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
-def create_refresh_token(subject: str | UUID) -> str:
+def create_refresh_token(
+    subject: str | UUID,
+    family_id: str | None = None,
+    jti: str | None = None,
+    generation: int = 0,
+) -> str:
     """
-    Create a longer-lived refresh token.
-    Used to obtain new access tokens without re-authentication.
+    Create a longer-lived refresh token with family tracking.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expire = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     payload = {
         "sub": str(subject),
         "iat": now,
         "exp": expire,
         "type": "refresh",
+        "jti": jti or uuid.uuid4().hex,
+        "family_id": family_id or uuid.uuid4().hex,
+        "gen": generation,
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
@@ -87,4 +96,3 @@ def decode_token(token: str) -> dict:
     except JWTError as exc:
         logger.warning("token_decode_failed", error=str(exc))
         raise
-

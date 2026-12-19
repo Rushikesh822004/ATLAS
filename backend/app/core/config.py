@@ -5,10 +5,12 @@ Manages all environment-based settings with validation.
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import List, Optional
+from pathlib import Path
 
-from pydantic import field_validator, AnyHttpUrl
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent.parent
+DEFAULT_DB_PATH = (ROOT_DIR / "data" / "atlas_persistent.db").as_posix()
 
 
 class Settings(BaseSettings):
@@ -26,6 +28,8 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     DEBUG: bool = False
     LOG_LEVEL: str = "INFO"
+    HOST: str = "127.0.0.1"
+    PORT: int = 8080
 
     # ── Security ─────────────────────────────────────────────────────────────
     SECRET_KEY: str = "atlas-dev-secret-key-CHANGE-IN-PRODUCTION-at-least-32-chars"
@@ -33,9 +37,26 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ALGORITHM: str = "HS256"
 
+    # ── Passport Cryptographic Secrets (Independent from JWT) ────────────────
+    ATLAS_PASSPORT_SECRET_KEY: str | None = None
+    ATLAS_PASSPORT_KEY_VERSION: str = "v1"
+    ATLAS_PASSPORT_KEY_RING: str = "{}"
+
+    # ── Idempotency Cryptographic Secrets (Independent from JWT/Passport) ────
+    ATLAS_IDEMPOTENCY_SECRET: str = "atlas-dev-idempotency-secret-change-in-prod-32-chars"
+    ATLAS_IDEMPOTENCY_KEY_VERSION: str = "v1"
+    ATLAS_IDEMPOTENCY_KEY_RING: str = "{}"
+
+    # ── Chaos Target Allowlist ───────────────────────────────────────────────
+    ATLAS_CHAOS_ALLOWED_TARGETS: str = "mock-sandbox-*,atlas-isolated-test-*,staging-*"
+
+    @property
+    def chaos_allowed_targets_list(self) -> list[str]:
+        return [t.strip() for t in self.ATLAS_CHAOS_ALLOWED_TARGETS.split(",") if t.strip()]
+
     # ── Database ─────────────────────────────────────────────────────────────
-    DATABASE_URL: str = "postgresql+asyncpg://atlas_user:atlas_secret_change_in_production@localhost:5432/atlas"
-    DATABASE_SYNC_URL: str = "postgresql+psycopg2://atlas_user:atlas_secret_change_in_production@localhost:5432/atlas"
+    DATABASE_URL: str = f"sqlite+aiosqlite:///{DEFAULT_DB_PATH}"
+    DATABASE_SYNC_URL: str = f"sqlite:///{DEFAULT_DB_PATH}"
     DATABASE_POOL_SIZE: int = 10
     DATABASE_MAX_OVERFLOW: int = 20
 
@@ -44,17 +65,17 @@ class Settings(BaseSettings):
     CELERY_BROKER_URL: str = "redis://:atlas_redis_secret@localhost:6379/1"
 
     # ── CORS ─────────────────────────────────────────────────────────────────
-    CORS_ORIGINS: str = "http://localhost:3000"
+    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000,http://localhost:3005,http://localhost:8080,http://localhost:8085,http://127.0.0.1:5173,http://127.0.0.1:3000,http://127.0.0.1:3005,http://127.0.0.1:8080,http://127.0.0.1:8085"
 
     @property
-    def cors_origins_list(self) -> List[str]:
+    def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",")]
 
     # ── AWS ───────────────────────────────────────────────────────────────────
-    AWS_ACCESS_KEY_ID: Optional[str] = None
-    AWS_SECRET_ACCESS_KEY: Optional[str] = None
+    AWS_ACCESS_KEY_ID: str | None = None
+    AWS_SECRET_ACCESS_KEY: str | None = None
     AWS_DEFAULT_REGION: str = "us-east-1"
-    AWS_S3_PASSPORT_BUCKET: Optional[str] = None
+    AWS_S3_PASSPORT_BUCKET: str | None = None
 
     @property
     def aws_configured(self) -> bool:
@@ -62,7 +83,7 @@ class Settings(BaseSettings):
 
     # ── LLM ───────────────────────────────────────────────────────────────────
     LLM_PROVIDER: str = "none"
-    LLM_API_KEY: Optional[str] = None
+    LLM_API_KEY: str | None = None
 
     @property
     def llm_enabled(self) -> bool:
@@ -77,7 +98,7 @@ class Settings(BaseSettings):
     UPLOAD_DIR: str = "uploads"
 
     # ── Passport ──────────────────────────────────────────────────────────────
-    PASSPORT_SIGNING_KEY: Optional[str] = None
+    PASSPORT_SIGNING_KEY: str | None = None
 
     @property
     def passport_key(self) -> str:

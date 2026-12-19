@@ -31,6 +31,8 @@ from app.models import (
 )
 from app.services.consequence.analyzer import ConsequenceAnalyzer
 from app.services.discovery.terraform_parser import TerraformPlanParser
+from app.services.passport.passport_generator import PassportGenerator
+from app.services.cost.cost_engine import CostIntelligenceEngine
 
 
 async def seed():
@@ -75,6 +77,7 @@ async def seed():
         snapshot = res_snap.scalar_one_or_none()
         if not snapshot:
             snapshot = InfrastructureSnapshot(
+                tenant_id=admin.tenant_id,
                 created_by_id=admin.id,
                 name="AWS US-East-1 Production Topology",
                 version="2026.10",
@@ -122,12 +125,15 @@ async def seed():
             cr = res_cr.scalar_one_or_none()
             if not cr:
                 cr = ChangeRequest(
+                    tenant_id=admin.tenant_id,
                     created_by_id=admin.id,
                     snapshot_id=snapshot.id,
                     title="Q4 Database & Ingress Migration",
                     description="Decommissions legacy RDS instance and opens public HTTP/HTTPS ingress on frontend security group.",
                     terraform_plan=plan_json,
                     parsed_changes=parsed,
+                    raw_content_hmac=parser.compute_raw_hmac(plan_json),
+                    redacted_checksum=parsed["redacted_checksum"],
                     status=ChangeStatus.ANALYZING,
                 )
                 session.add(cr)
@@ -138,31 +144,26 @@ async def seed():
                 assessment = await analyzer.analyze(cr)
                 cr.status = ChangeStatus.ANALYZED
                 await session.commit()
+                await session.refresh(cr)
                 print(f"✓ Created and analyzed change request: '{cr.title}' (Risk Score: {assessment.risk_score})")
 
-                # 4. Generate Cloud Consequence Passport
-                content_to_sign = {
-                    "change_id": str(cr.id),
-                    "title": cr.title,
-                    "risk_score": assessment.risk_score,
-                    "risk_level": assessment.risk_level.value,
-                    "destructive_changes": assessment.summary.get("destructive_changes", 0),
-                    "issued_at": datetime.now(timezone.utc).isoformat(),
-                }
-                c_hash = hashlib.sha256(json.dumps(content_to_sign, sort_keys=True).encode()).hexdigest()
-                sig = hashlib.sha256(f"atlas-sig:{c_hash}".encode()).hexdigest()
-
-                passport = ConsequencePassport(
-                    change_request_id=cr.id,
-                    generated_by_id=admin.id,
-                    version="1.0",
-                    passport_number="CCP-2026-0001",
-                    content=content_to_sign,
-                    content_hash=c_hash,
-                    signature=sig,
-                    status=PassportStatus.ISSUED,
-                    issued_at=datetime.now(timezone.utc),
+                # 4. Generate Cloud Consequence Passport using canonical HMAC generator
+                cost_report = CostIntelligenceEngine().analyze_plan_cost(parsed.get("resources", []))
+                generator = PassportGenerator()
+                passport = generator.issue_passport(
+                    change=cr,
+                    assessment=assessment,
+                    generated_by=admin,
+                    cost_impact={
+                        "estimated_monthly_delta_usd": cost_report.monthly_net_delta,
+                        "total_monthly_after_usd": cost_report.total_monthly_after,
+                        "total_monthly_before_usd": cost_report.total_monthly_before,
+                        "anomalies": cost_report.anomalies,
+                        "pricing_source": cost_report.pricing_source,
+                        "is_estimate": True,
+                    },
                 )
+                passport.passport_number = "CCP-2026-0001"
                 session.add(passport)
                 await session.commit()
                 print(f"✓ Issued Cloud Consequence Passport: {passport.passport_number}")

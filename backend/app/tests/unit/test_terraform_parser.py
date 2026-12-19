@@ -2,11 +2,9 @@
 ATLAS — Unit Tests: Terraform Plan Parser
 Tests the parser against real Terraform plan structures.
 """
-import json
 import pytest
 
 from app.services.discovery.terraform_parser import TerraformPlanParser
-
 
 # ─────────────────────────────────────────────
 # Fixtures

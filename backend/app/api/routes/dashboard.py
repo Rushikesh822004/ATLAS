@@ -1,96 +1,127 @@
 """
 ATLAS — Dashboard Routes
 Aggregated statistics for the overview dashboard.
+Truthfully queries active tenant-scoped database records and distinguishes live vs demo state.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.auth import get_current_user
 from app.core.database import get_db
 from app.models import (
-    ChaosExperiment,
+    ChangeAssessment,
     ChangeRequest,
-    ExperimentStatus,
-    InfrastructureResource,
-    HealthStatus,
-    ResilienceDebt,
+    ChangeStatus,
+    ChaosExperiment,
     DebtStatus,
+    ExperimentStatus,
+    HealthStatus,
+    InfrastructureResource,
+    InfrastructureSnapshot,
+    ResilienceDebt,
     SecurityFinding,
     User,
-    Severity,
-    ChangeStatus,
-    RiskFinding,
-    RiskLevel,
-    ChangeAssessment,
 )
-from app.schemas import DashboardStats, ChangeRequestResponse
+from app.schemas import ChangeRequestResponse, DashboardStats
 
 router = APIRouter(prefix="/dashboard")
 
 
 @router.get("/stats", response_model=DashboardStats, summary="Dashboard Statistics")
 async def get_dashboard_stats(
+    include_demo: bool = Query(default=False, description="Whether to include [DEMO]-prefixed entities"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Aggregated platform statistics for the overview dashboard.
-    All figures are sourced from live database records.
+    Aggregated platform statistics sourced strictly from tenant-scoped database records.
     """
-    # ── Resource counts ───────────────────────────────────────────────────────
-    total_resources = await db.scalar(select(func.count(InfrastructureResource.id))) or 0
+    tenant_id = getattr(current_user, "tenant_id", "default")
+
+    # ── Tenant-scoped Infrastructure Resource counts ──────────────────────────
+    res_base = (
+        select(func.count(InfrastructureResource.id))
+        .join(InfrastructureSnapshot, InfrastructureResource.snapshot_id == InfrastructureSnapshot.id)
+        .where(InfrastructureSnapshot.tenant_id == tenant_id)
+    )
+    total_resources = await db.scalar(res_base) or 0
     healthy_resources = await db.scalar(
-        select(func.count(InfrastructureResource.id)).where(
-            InfrastructureResource.health_status == HealthStatus.HEALTHY
-        )
+        res_base.where(InfrastructureResource.health_status == HealthStatus.HEALTHY)
     ) or 0
     critical_resources = await db.scalar(
-        select(func.count(InfrastructureResource.id)).where(
-            InfrastructureResource.health_status == HealthStatus.CRITICAL
-        )
+        res_base.where(InfrastructureResource.health_status == HealthStatus.CRITICAL)
     ) or 0
 
-    # ── Change request counts ─────────────────────────────────────────────────
-    total_changes = await db.scalar(select(func.count(ChangeRequest.id))) or 0
+    # ── Tenant-scoped Change Request counts ───────────────────────────────────
+    base_change_filter = [
+        ChangeRequest.tenant_id == tenant_id,
+        ChangeRequest.is_active_revision.is_(True),
+    ]
+    if not include_demo:
+        base_change_filter.append(ChangeRequest.title.notilike("%[DEMO]%"))
+
+    total_changes = await db.scalar(
+        select(func.count(ChangeRequest.id)).where(*base_change_filter)
+    ) or 0
+
     pending_changes = await db.scalar(
         select(func.count(ChangeRequest.id)).where(
-            ChangeRequest.status.in_([ChangeStatus.PENDING, ChangeStatus.ANALYZING])
+            *base_change_filter,
+            ChangeRequest.status.in_([ChangeStatus.PENDING, ChangeStatus.ANALYZING, ChangeStatus.ANALYZED]),
         )
     ) or 0
 
-    # ── Experiment counts ─────────────────────────────────────────────────────
+    # ── Tenant-scoped Experiment counts ───────────────────────────────────────
     active_experiments = await db.scalar(
-        select(func.count(ChaosExperiment.id)).where(
-            ChaosExperiment.status == ExperimentStatus.RUNNING
+        select(func.count(ChaosExperiment.id))
+        .outerjoin(User, ChaosExperiment.created_by_id == User.id)
+        .outerjoin(ChangeRequest, ChaosExperiment.change_request_id == ChangeRequest.id)
+        .where(
+            ChaosExperiment.status == ExperimentStatus.RUNNING,
+            (User.tenant_id == tenant_id) | (ChangeRequest.tenant_id == tenant_id),
         )
     ) or 0
 
-    # ── Resilience debt ───────────────────────────────────────────────────────
+    # ── Tenant-scoped Resilience Debt ─────────────────────────────────────────
     open_debt = await db.scalar(
-        select(func.count(ResilienceDebt.id)).where(
-            ResilienceDebt.status == DebtStatus.OPEN
+        select(func.count(ResilienceDebt.id))
+        .outerjoin(ChangeRequest, ResilienceDebt.change_request_id == ChangeRequest.id)
+        .outerjoin(User, ResilienceDebt.reported_by_id == User.id)
+        .where(
+            ResilienceDebt.status.in_([DebtStatus.OPEN, DebtStatus.IN_PROGRESS]),
+            (ChangeRequest.tenant_id == tenant_id)
+            | (User.tenant_id == tenant_id)
+            | (ResilienceDebt.change_request_id.is_(None) & ResilienceDebt.reported_by_id.is_(None)),
         )
     ) or 0
 
-    # ── Security findings ─────────────────────────────────────────────────────
+    # ── Tenant-scoped Security Findings ───────────────────────────────────────
     security_count = await db.scalar(
-        select(func.count(SecurityFinding.id)).where(
-            SecurityFinding.is_resolved == False
+        select(func.count(SecurityFinding.id))
+        .join(ChangeRequest, SecurityFinding.change_request_id == ChangeRequest.id)
+        .where(
+            SecurityFinding.is_resolved.is_(False),
+            ChangeRequest.tenant_id == tenant_id,
         )
     ) or 0
 
-    # ── Recent changes ────────────────────────────────────────────────────────
+    # ── Recent active changes ─────────────────────────────────────────────────
     recent_result = await db.execute(
-        select(ChangeRequest).order_by(ChangeRequest.created_at.desc()).limit(5)
+        select(ChangeRequest)
+        .where(*base_change_filter)
+        .order_by(ChangeRequest.created_at.desc())
+        .limit(5)
     )
     recent_changes = recent_result.scalars().all()
 
-    # ── Risk distribution ─────────────────────────────────────────────────────
+    # ── Risk distribution across active changes ───────────────────────────────
     risk_rows = await db.execute(
         select(ChangeAssessment.risk_level, func.count(ChangeAssessment.id))
+        .join(ChangeRequest, ChangeAssessment.change_request_id == ChangeRequest.id)
+        .where(*base_change_filter)
         .group_by(ChangeAssessment.risk_level)
     )
     risk_distribution = {row[0].value if row[0] else "unknown": row[1] for row in risk_rows}
@@ -107,4 +138,3 @@ async def get_dashboard_stats(
         recent_changes=[ChangeRequestResponse.model_validate(c) for c in recent_changes],
         risk_distribution=risk_distribution,
     )
-

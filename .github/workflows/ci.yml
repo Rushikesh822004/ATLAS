@@ -2,7 +2,7 @@ name: ATLAS Continuous Integration & Verification
 
 on:
   push:
-    branches: [main, master, develop]
+    branches: [main, master, develop, "feature/**"]
   pull_request:
     branches: [main, master]
 
@@ -81,11 +81,15 @@ jobs:
 
       - name: Install dependencies
         working-directory: frontend
-        run: pnpm install --frozen-lockfile=false
+        run: pnpm install --frozen-lockfile
 
       - name: TypeScript Typecheck
         working-directory: frontend
         run: pnpm run typecheck
+
+      - name: Run Frontend Unit Tests
+        working-directory: frontend
+        run: pnpm exec vitest run src/tests/atlas.test.tsx
 
       - name: Build Verification
         working-directory: frontend

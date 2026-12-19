@@ -1,10 +1,8 @@
 """
 ATLAS — Unit Tests: Dependency Graph Engine
 """
-import pytest
 
 from app.services.graph.dependency_graph import DependencyGraphEngine
-
 
 SAMPLE_RESOURCES = [
     {

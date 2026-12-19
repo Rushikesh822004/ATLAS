@@ -10,7 +10,7 @@ from typing import Any
 
 try:
     import structlog
-    from structlog.types import EventDict, Processor
+    from structlog.types import Processor
     STRUCTLOG_AVAILABLE = True
 except ImportError:
     STRUCTLOG_AVAILABLE = False
