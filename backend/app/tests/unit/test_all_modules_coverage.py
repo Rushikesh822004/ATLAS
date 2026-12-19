@@ -512,13 +512,13 @@ async def test_full_api_workflow_and_rbac():
                         json={"passport_id": pid, "decision": ApprovalDecision.APPROVED.value, "comments": "ok1"},
                     )
                 ).status_code == 200
-                assert (
-                    await client.post(
-                        "/api/v1/governance/approvals",
-                        headers=headers_rev,
-                        json={"passport_id": pid, "decision": ApprovalDecision.APPROVED.value, "comments": "ok2"},
-                    )
-                ).status_code == 200
+                rev_ap = await client.post(
+                    "/api/v1/governance/approvals",
+                    headers=headers_rev,
+                    json={"passport_id": pid, "decision": ApprovalDecision.APPROVED.value, "comments": "ok2"},
+                )
+                assert rev_ap.status_code == 200
+                assert rev_ap.json()["passport_status"] == "issued"
 
                 # AWS invalid key rejection + STS register + delete
                 bad_aws = await client.post(
@@ -554,3 +554,88 @@ async def test_full_api_workflow_and_rbac():
         finally:
             app.dependency_overrides.clear()
             await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_scenarios_a_through_e_functional_consistency():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_file = Path(tmpdir) / "pytest_scenarios.db"
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}", poolclass=NullPool)
+        session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        parser = TerraformPlanParser()
+        cost_eng = CostIntelligenceEngine()
+        gov_eng = GovernanceEngine()
+        p_gen = PassportGenerator()
+
+        expected_levels = {
+            "scenario-a": ("info", 1),
+            "scenario-b": ("critical", 2),
+            "scenario-c": ("critical", 2),
+            "scenario-d": ("critical", 2),
+            "scenario-e": ("high", 2),
+        }
+
+        async with session_maker() as db:
+            u = User(
+                id=uuid4(),
+                email="audit@pytest.local",
+                full_name="Audit Engineer",
+                hashed_password=hash_password("AuditPass123!"),
+                role=UserRole.ADMIN,
+                tenant_id="audit-tenant",
+                is_active=True,
+            )
+            db.add(u)
+            await db.flush()
+
+            for sc in DEMO_SCENARIOS:
+                parsed = parser.parse(sc["terraform_plan"])
+                ch = ChangeRequest(
+                    id=uuid4(),
+                    tenant_id="audit-tenant",
+                    title=sc["title"],
+                    terraform_plan=sc["terraform_plan"],
+                    parsed_changes=parsed,
+                    redacted_checksum=parsed["redacted_checksum"],
+                    raw_content_hmac=f"hmac-{sc['id']}",
+                    created_by_id=u.id,
+                )
+                db.add(ch)
+                await db.flush()
+
+                assess = await ConsequenceAnalyzer(db).analyze(ch)
+                await db.refresh(ch, ["security_findings", "resilience_debt", "assessment"])
+                await db.refresh(assess, ["risk_findings"])
+
+                exp_level, exp_approvals = expected_levels[sc["id"]]
+                assert assess.risk_level.value == exp_level, f"{sc['id']} mismatch"
+
+                crep = cost_eng.analyze_plan_cost(parsed["resources"])
+                passport = p_gen.issue_passport(
+                    change=ch,
+                    assessment=assess,
+                    generated_by=u,
+                    cost_impact={"estimated_monthly_delta_usd": crep.monthly_net_delta, "pricing_mode": crep.pricing_mode, "is_estimate": True},
+                )
+                elig = gov_eng.check_eligibility(ch, assessment=assess, passport=passport, approvals=[])
+                assert elig.approvals_required == exp_approvals
+                assert passport.content["dependency_and_blast_radius"]["risk_score"] == assess.risk_score
+                assert len(passport.content["risk_findings"]) == len(assess.risk_findings)
+                assert len(passport.content["security_findings"]) == len(ch.security_findings)
+
+                if sc["id"] == "scenario-c":
+                    sec_risk_titles = [rf.title for rf in assess.risk_findings if rf.category == "security_posture"]
+                    assert len(sec_risk_titles) == len(ch.security_findings) == 4
+                    sg_finding = next(sf for sf in ch.security_findings if sf.check_id == "SEC-001")
+                    assert "22" in str(sg_finding.evidence.get("port"))
+                    assert "5432" in str(sg_finding.evidence.get("port"))
+
+                if sc["id"] == "scenario-e":
+                    assert crep.monthly_net_delta > 950.0
+                    assert len(crep.anomalies) >= 1
+
+        await engine.dispose()

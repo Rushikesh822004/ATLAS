@@ -39,10 +39,10 @@ logger = get_logger(__name__)
 
 # Standardized Risk scoring weights
 SEVERITY_SCORES = {
-    Severity.CRITICAL: 40,
-    Severity.HIGH: 20,
-    Severity.MEDIUM: 10,
-    Severity.LOW: 3,
+    Severity.CRITICAL: 60,
+    Severity.HIGH: 30,
+    Severity.MEDIUM: 15,
+    Severity.LOW: 5,
     Severity.INFO: 0,
 }
 
@@ -156,13 +156,50 @@ class ConsequenceAnalyzer:
         risk_findings.extend(plan_findings.get("risk", []))
         security_findings.extend(plan_findings.get("security", []))
 
+        # Deduplicate security findings by (check_id, affected_resources) BEFORE scoring/mirroring
+        rank_map = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
+        dedup_map: dict[tuple[str, tuple[str, ...]], dict] = {}
+        for sf in security_findings:
+            res_tuple = tuple(sorted(sf.get("affected_resources", []) or []))
+            key = (str(sf.get("check_id", "")), res_tuple)
+            ev = dict(sf.get("evidence", {}) or {})
+            ev.setdefault("detection_source", "terraform_plan")
+            ev.setdefault("confidence", sf.get("confidence", 0.9))
+            ev.setdefault("potential_impact", sf.get("description", ""))
+            sf["evidence"] = ev
+            if key not in dedup_map:
+                dedup_map[key] = sf
+            else:
+                existing = dedup_map[key]
+                existing_ev = existing["evidence"]
+                ports = []
+                for src_ev in (existing_ev, ev):
+                    p = src_ev.get("port")
+                    if p and str(p) not in ports:
+                        ports.append(str(p))
+                if len(ports) > 1:
+                    existing_ev["port"] = ", ".join(ports)
+                if rank_map.get(sf["severity"], 0) > rank_map.get(existing["severity"], 0):
+                    existing["severity"] = sf["severity"]
+        security_findings = list(dedup_map.values())
+
+        # Mirror every SecurityFinding into risk_findings under 'security_posture' so assessments and Passports stay consistent
+        for sf in security_findings:
+            ev = dict(sf.get("evidence", {}) or {})
+            conf = float(ev.get("confidence", sf.get("confidence", 0.9)))
+            risk_findings.append({
+                "category": "security_posture",
+                "severity": sf["severity"],
+                "title": f"[{sf['check_id']}] {sf['title']}",
+                "description": sf["description"],
+                "evidence": ev,
+                "affected_resources": sf.get("affected_resources", []),
+                "confidence": conf,
+                "recommended_action": sf["remediation"],
+            })
+
         # ── 4. Calculate capped risk score & standardized level ───────────────
         raw_score = sum(SEVERITY_SCORES.get(Severity(f["severity"]), 0) for f in risk_findings)
-        # Security findings also contribute to risk score if severe
-        raw_score += sum(
-            15 if sf["severity"] == "critical" else 8 if sf["severity"] == "high" else 0
-            for sf in security_findings
-        )
         risk_score = min(float(raw_score), 100.0)
         risk_level = score_to_level(risk_score)
 
@@ -215,23 +252,6 @@ class ConsequenceAnalyzer:
                 confidence=f.get("confidence", 0.7),
                 recommended_action=f["recommended_action"],
             ))
-
-        # Deduplicate security findings by (check_id, affected_resources) and tag detection source
-        seen_sec_keys: set[tuple[str, tuple[str, ...]]] = set()
-        deduped_security: list[dict] = []
-        for sf in security_findings:
-            res_tuple = tuple(sorted(sf.get("affected_resources", []) or []))
-            key = (str(sf.get("check_id", "")), res_tuple)
-            if key in seen_sec_keys:
-                continue
-            seen_sec_keys.add(key)
-            ev = dict(sf.get("evidence", {}) or {})
-            ev.setdefault("detection_source", "terraform_plan")
-            ev.setdefault("confidence", sf.get("confidence", 0.9))
-            ev.setdefault("potential_impact", sf.get("description", ""))
-            sf["evidence"] = ev
-            deduped_security.append(sf)
-        security_findings = deduped_security
 
         for sf in security_findings:
             self.db.add(SecurityFinding(

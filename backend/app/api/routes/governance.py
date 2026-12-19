@@ -133,7 +133,10 @@ async def record_approval_decision(
     change_res = await db.execute(
         select(ChangeRequest)
         .where(ChangeRequest.id == passport.change_request_id)
-        .options(selectinload(ChangeRequest.assessment))
+        .options(
+            selectinload(ChangeRequest.assessment),
+            selectinload(ChangeRequest.security_findings),
+        )
     )
     change = change_res.scalar_one_or_none()
 
@@ -152,6 +155,16 @@ async def record_approval_decision(
     await db.flush()
 
     prev_status = passport.status.value
+    unresolved_sec = (
+        sum(
+            1
+            for sf in (change.security_findings or [])
+            if not sf.is_resolved and str(getattr(sf.severity, "value", sf.severity)).lower() in ("critical", "high")
+        )
+        if change
+        else 0
+    )
+    blocked_by_sec = False
     if submission.decision == ApprovalDecision.REJECTED:
         passport.status = PassportStatus.REJECTED
         if change:
@@ -163,10 +176,12 @@ async def record_approval_decision(
                 ApprovalRecord.decision == ApprovalDecision.APPROVED,
             )
         ) or 0
-        if distinct_approvals >= required_approvals:
+        if distinct_approvals >= required_approvals and unresolved_sec == 0:
             passport.status = PassportStatus.APPROVED
             if change:
                 change.status = ChangeStatus.APPROVED
+        elif distinct_approvals >= required_approvals and unresolved_sec > 0:
+            blocked_by_sec = True
 
     await record_audit_event(
         db=db,
@@ -187,7 +202,12 @@ async def record_approval_decision(
     await db.refresh(approval)
 
     return {
-        "message": f"Decision '{submission.decision.value}' recorded by {current_user.full_name}",
+        "message": (
+            f"Decision '{submission.decision.value}' recorded by {current_user.full_name}. "
+            f"Passport remains ISSUED until {unresolved_sec} unresolved critical/high security finding(s) are resolved."
+            if blocked_by_sec
+            else f"Decision '{submission.decision.value}' recorded by {current_user.full_name}"
+        ),
         "approval_id": str(approval.id),
         "passport_id": str(passport.id),
         "decision": approval.decision.value,

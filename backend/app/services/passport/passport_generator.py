@@ -304,8 +304,14 @@ class PassportGenerator:
             1 for sf in security_findings
             if not sf.get("is_resolved") and str(sf.get("severity", "")).lower() in ("critical", "high")
         )
-        approved_cnt = sum(1 for a in approval_history if a.get("decision") == "approved")
-        is_gov_eligible = approved_cnt >= req_approvals and critical_sec_unresolved == 0
+        distinct_approved = {
+            a.get("reviewer_id") or f"idx-{idx}"
+            for idx, a in enumerate(approval_history)
+            if a.get("decision") == "approved"
+        }
+        approved_cnt = len(distinct_approved)
+        rejected_cnt = sum(1 for a in approval_history if a.get("decision") == "rejected")
+        is_gov_eligible = approved_cnt >= req_approvals and rejected_cnt == 0 and critical_sec_unresolved == 0
 
         passport_content = {
             "passport_version": "1.1",

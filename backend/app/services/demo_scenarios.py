@@ -248,7 +248,7 @@ DEMO_SCENARIOS: list[dict[str, Any]] = [
         "category": "Security Posture Breach",
         "summary": "Opens SSH (port 22) and PostgreSQL (port 5432) to 0.0.0.0/0, configures a wildcard IAM policy, and exposes an S3 bucket.",
         "expected_risk": "CRITICAL",
-        "what_changed": "Updates aws_security_group.alb_sg with 0.0.0.0/0 on port 22 & 5432, adds wildcard IAM policy, and creates public-read S3 bucket.",
+        "what_changed": "Creates aws_security_group.exposed_ssh_sg with 0.0.0.0/0 on port 22 & 5432, adds wildcard IAM policy, and creates public-read S3 bucket.",
         "terraform_plan": _scenario_plan(
             changes=[
                 {
