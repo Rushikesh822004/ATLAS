@@ -113,7 +113,8 @@ async def list_simulation_history(
     query = (
         select(SimulationScenario)
         .outerjoin(User, SimulationScenario.created_by_id == User.id)
-        .where((User.tenant_id == tenant_id) | (SimulationScenario.created_by_id.is_(None)))
+        .outerjoin(ChangeRequest, SimulationScenario.change_request_id == ChangeRequest.id)
+        .where((User.tenant_id == tenant_id) | (ChangeRequest.tenant_id == tenant_id))
     )
     if change_request_id:
         query = query.where(SimulationScenario.change_request_id == change_request_id)

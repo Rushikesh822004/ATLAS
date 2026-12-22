@@ -6,11 +6,13 @@ import { ModuleGuide } from '../components/common/ModuleGuide'
 import { formatLoginError } from '../pages/LoginPage'
 import { getVisibleNavItems } from '../layouts/MainLayout'
 import { computeTopologicalLayout } from '../components/graph/DependencyGraphView'
+import { formatSecurityRulePort } from '../pages/SecurityPage'
 import type { GraphNode } from '../types'
 import {
   changeStatusConfig,
   experimentStatusConfig,
   formatLocalDateTime,
+  getApiErrorMessage,
   severityBadgeClass,
   severityColor,
 } from '../utils'
@@ -136,6 +138,24 @@ describe('ATLAS Frontend Utilities & Glossary Components', () => {
       positions['aws_route_table.rtb-1'].x
     )
     expect(positions['aws_iam_role.role-1'].x).toBeGreaterThan(maxInfraX)
+  })
+
+  it('preserves port 0 and port ranges in formatSecurityRulePort', () => {
+    expect(formatSecurityRulePort({ rule: { from_port: 0, to_port: 0 } })).toBe('port 0')
+    expect(formatSecurityRulePort({ rule: { from_port: 0, to_port: 65535 } })).toBe('port 0-65535')
+    expect(formatSecurityRulePort({ port: 0 })).toBe('0')
+    expect(formatSecurityRulePort({ rule: {} })).toBeNull()
+  })
+
+  it('extracts API error messages cleanly for frontend error states', () => {
+    expect(getApiErrorMessage({ response: { data: { detail: 'Role requires Admin' } } }, 'Fallback')).toBe(
+      'Role requires Admin'
+    )
+    expect(getApiErrorMessage({ response: { data: { detail: [{ msg: 'Invalid ARN format' }] } } }, 'Fallback')).toBe(
+      'Invalid ARN format'
+    )
+    expect(getApiErrorMessage(new Error('Network timeout'), 'Fallback')).toBe('Network timeout')
+    expect(getApiErrorMessage(null, 'Fallback message')).toBe('Fallback message')
   })
 })
 

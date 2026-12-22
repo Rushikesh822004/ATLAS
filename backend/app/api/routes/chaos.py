@@ -7,33 +7,39 @@ Also manages tenant-scoped RecoveryObjectives (RTO / RPO / MTTD / Availability S
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.aws import match_tenant_aws_snapshot
 from app.core.database import get_db
 from app.models import (
+    AWSConnection,
     ChangeRequest,
     ChaosExperiment,
     ExperimentResult,
     ExperimentStatus,
+    InfrastructureResource,
     RecoveryEvidence,
     RecoveryObjective,
     User,
     UserRole,
 )
 from app.services.audit import record_audit_event
+from app.services.aws.client_factory import AWSClientFactory
 from app.services.chaos.chaos_engine import (
     ChaosEngineeringEngine,
     ExperimentExecutionPlan,
 )
+from app.services.monitoring.cloudwatch_provider import CloudWatchMetricsProvider
 from app.services.recovery.proof_engine import RecoveryProofEngine
 
 router = APIRouter(prefix="/chaos")
@@ -77,7 +83,101 @@ async def _get_tenant_experiment(db: AsyncSession, experiment_id: UUID, tenant_i
 @router.get("/sandbox-status", summary="Check Docker Sandbox Availability")
 async def get_sandbox_status(current_user: User = Depends(get_current_user)):
     engine = ChaosEngineeringEngine()
-    return engine.check_docker_sandbox_availability()
+    return await asyncio.to_thread(engine.check_docker_sandbox_availability)
+
+
+@router.get("/cloudwatch-recovery", summary="Evaluate Recovery Proof Using Live AWS CloudWatch Telemetry")
+async def get_cloudwatch_recovery_status(
+    connection_id: UUID | None = Query(default=None),
+    objective_id: UUID | None = Query(default=None),
+    lookback_minutes: int = Query(default=60, ge=5, le=1440),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Connects live tenant-matched CloudWatch metrics to RecoveryProofEngine.
+    Preserves UNAVAILABLE METRICS status when no live AWS telemetry or snapshot exists.
+    """
+    tenant_id = getattr(current_user, "tenant_id", "default")
+
+    objective = None
+    if objective_id:
+        obj_res = await db.execute(
+            select(RecoveryObjective)
+            .join(User, RecoveryObjective.owner_id == User.id)
+            .where(RecoveryObjective.id == objective_id, User.tenant_id == tenant_id)
+        )
+        objective = obj_res.scalar_one_or_none()
+        if not objective:
+            raise HTTPException(status_code=404, detail="Recovery objective not found")
+
+    stmt = select(AWSConnection).where(AWSConnection.tenant_id == tenant_id)
+    if connection_id:
+        stmt = stmt.where(AWSConnection.id == connection_id)
+    else:
+        stmt = stmt.where(AWSConnection.status == "connected").order_by(AWSConnection.last_validated_at.desc()).limit(1)
+
+    conn = (await db.execute(stmt)).scalar_one_or_none()
+    if connection_id and not conn:
+        raise HTTPException(status_code=404, detail="AWS connection not found")
+
+    proof_engine = RecoveryProofEngine()
+    if not conn:
+        cw_empty = await asyncio.to_thread(
+            CloudWatchMetricsProvider().collect_for_resources,
+            aws_session=None,
+            region="us-east-1",
+            resources=[],
+        )
+        return proof_engine.evaluate_cloudwatch_recovery(cw_empty, objective=objective)
+
+    check = await asyncio.to_thread(
+        AWSClientFactory().create_and_validate_session,
+        region=conn.region,
+        connection_mode=conn.connection_mode,
+        role_arn=conn.role_arn,
+        external_id=conn.external_id,
+    )
+    target_account = check.account_id or conn.account_id
+    snap = await match_tenant_aws_snapshot(
+        db,
+        tenant_id=tenant_id,
+        account_id=target_account,
+        region=conn.region,
+    )
+    if snap is None and check.connected:
+        return proof_engine.evaluate_cloudwatch_recovery(
+            {
+                "measurement_type": "UNAVAILABLE METRICS",
+                "reason": (
+                    f"No live AWS snapshot matched for tenant '{tenant_id}', "
+                    f"account '{target_account or 'unknown'}', and region '{conn.region}'."
+                ),
+                "metrics": [],
+            },
+            objective=objective,
+        )
+
+    resources = []
+    if snap:
+        r_res = await db.execute(
+            select(InfrastructureResource).where(InfrastructureResource.snapshot_id == snap.id)
+        )
+        resources = [
+            {"resource_type": r.resource_type, "resource_id": r.resource_id}
+            for r in r_res.scalars().all()
+        ]
+
+    cw_payload = await asyncio.to_thread(
+        CloudWatchMetricsProvider().collect_for_resources,
+        aws_session=check.session if check.connected else None,
+        region=conn.region,
+        resources=resources,
+        lookback_minutes=lookback_minutes,
+    )
+    cw_payload["snapshot_id"] = str(snap.id) if snap else None
+    cw_payload["account_id"] = target_account
+    return proof_engine.evaluate_cloudwatch_recovery(cw_payload, objective=objective)
 
 
 @router.get("/objectives", summary="List Declared Recovery Objectives (SLOs)")
@@ -88,8 +188,8 @@ async def list_objectives(
     tenant_id = getattr(current_user, "tenant_id", "default")
     stmt = (
         select(RecoveryObjective)
-        .outerjoin(User, RecoveryObjective.owner_id == User.id)
-        .where((User.tenant_id == tenant_id) | (RecoveryObjective.owner_id.is_(None)))
+        .join(User, RecoveryObjective.owner_id == User.id)
+        .where(User.tenant_id == tenant_id)
         .order_by(RecoveryObjective.created_at.desc())
     )
     res = await db.execute(stmt)
@@ -208,10 +308,10 @@ async def execute_experiment(
     if req.objective_id:
         obj_res = await db.execute(
             select(RecoveryObjective)
-            .outerjoin(User, RecoveryObjective.owner_id == User.id)
+            .join(User, RecoveryObjective.owner_id == User.id)
             .where(
                 RecoveryObjective.id == req.objective_id,
-                (User.tenant_id == tenant_id) | (RecoveryObjective.owner_id.is_(None)),
+                User.tenant_id == tenant_id,
             )
         )
         objective = obj_res.scalar_one_or_none()
@@ -285,7 +385,7 @@ async def execute_experiment(
                 detail="Explicit confirmation (confirm_execution=true) is required to run an isolated Docker sandbox experiment.",
             )
         try:
-            execution = engine.execute_isolated_docker_sandbox(plan)
+            execution = await asyncio.to_thread(engine.execute_isolated_docker_sandbox, plan)
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc))
     else:
@@ -393,9 +493,17 @@ async def execute_staged_experiment(
     objective = None
     if cfg.get("objective_id"):
         try:
-            objective = await db.get(RecoveryObjective, UUID(str(cfg["objective_id"])))
-        except Exception:
-            objective = None
+            obj_uuid = UUID(str(cfg["objective_id"]))
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid recovery objective identifier")
+        obj_res = await db.execute(
+            select(RecoveryObjective)
+            .join(User, RecoveryObjective.owner_id == User.id)
+            .where(RecoveryObjective.id == obj_uuid, User.tenant_id == tenant_id)
+        )
+        objective = obj_res.scalar_one_or_none()
+        if not objective:
+            raise HTTPException(status_code=404, detail="Recovery objective not found")
 
     plan = ExperimentExecutionPlan(
         experiment_type=experiment.experiment_type,
@@ -416,7 +524,7 @@ async def execute_staged_experiment(
         if exec_mode == "ISOLATED_SANDBOX":
             if not confirm_execution:
                 raise HTTPException(status_code=400, detail="Explicit confirmation required for isolated Docker sandbox mode.")
-            execution = engine.execute_isolated_docker_sandbox(plan)
+            execution = await asyncio.to_thread(engine.execute_isolated_docker_sandbox, plan)
         else:
             execution = engine.execute_controlled_simulation(plan)
     except RuntimeError as exc:

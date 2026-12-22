@@ -4,6 +4,8 @@ Endpoints for pre-deployment cost estimation, region selection, anomaly detectio
 """
 from __future__ import annotations
 
+import asyncio
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -15,9 +17,35 @@ from app.core.database import get_db
 from app.models import AWSConnection, ChangeRequest, User
 from app.services.aws.client_factory import AWSClientFactory
 from app.services.cost.cost_engine import REGION_COST_MULTIPLIERS, CostIntelligenceEngine
-from app.services.cost.pricing_providers import AWSCostExplorerProvider
+from app.services.cost.pricing_providers import AWSCostExplorerProvider, AWSPricingAPIProvider
 
 router = APIRouter(prefix="/cost")
+
+_shared_pricing_api_provider = AWSPricingAPIProvider(cache_ttl_seconds=3600)
+
+
+async def _resolve_tenant_aws_session(db: AsyncSession, tenant_id: str, region: str) -> Any | None:
+    """Resolve an active validated read-only AWS session for the caller's tenant if connected."""
+    res = await db.execute(
+        select(AWSConnection)
+        .where(AWSConnection.tenant_id == tenant_id, AWSConnection.status == "connected")
+        .order_by(AWSConnection.last_validated_at.desc())
+    )
+    conns = list(res.scalars().all())
+    if not conns:
+        return None
+    preferred = next((c for c in conns if c.region == region), conns[0])
+    try:
+        check = await asyncio.to_thread(
+            AWSClientFactory().create_and_validate_session,
+            region=preferred.region,
+            connection_mode=preferred.connection_mode,
+            role_arn=preferred.role_arn,
+            external_id=preferred.external_id,
+        )
+        return check.session if (check.connected and check.session is not None) else None
+    except Exception:
+        return None
 
 
 @router.get("/summary", summary="Platform Cost Summary")
@@ -32,7 +60,7 @@ async def cost_summary(
     within the caller's tenant.
     """
     tenant_id = getattr(current_user, "tenant_id", "default")
-    engine = CostIntelligenceEngine()
+    engine = CostIntelligenceEngine(pricing_api_provider=_shared_pricing_api_provider)
 
     stmt = select(ChangeRequest).where(
         ChangeRequest.tenant_id == tenant_id,
@@ -50,7 +78,12 @@ async def cost_summary(
 
     if target_change and target_change.parsed_changes:
         resources = target_change.parsed_changes.get("resources", [])
-        report = engine.analyze_plan_cost(resources, region=region)
+        aws_session = await _resolve_tenant_aws_session(db, tenant_id, region)
+        report = (
+            await asyncio.to_thread(engine.analyze_plan_cost, resources, region=region, aws_session=aws_session)
+            if aws_session is not None
+            else engine.analyze_plan_cost(resources, region=region)
+        )
         return {
             "change_id": str(target_change.id),
             "change_title": target_change.title,
@@ -95,8 +128,8 @@ async def cost_summary(
         "hourly_net_delta": 0.0,
         "currency": "USD",
         "pricing_mode": "STATIC CATALOG ESTIMATE",
-        "pricing_source": "AWS US-East-1 Reference Estimates (730 hrs/mo)",
-        "metadata": {"baseline_catalog_date": "2024-11-15", "is_current_live_billing": False},
+        "pricing_source": "STATIC ESTIMATE — AWS US-East-1 Reference Estimates (730 hrs/mo)",
+        "metadata": {"baseline_catalog_date": "2024-11-15", "is_current_live_billing": False, "pricing_label": "STATIC ESTIMATE"},
         "anomalies": [],
         "rightsizing_recommendations": [],
         "breakdown": [],
@@ -126,8 +159,13 @@ async def change_cost_analysis(
         )
 
     resources = change.parsed_changes.get("resources", []) if change.parsed_changes else []
-    engine = CostIntelligenceEngine()
-    report = engine.analyze_plan_cost(resources, region=region)
+    engine = CostIntelligenceEngine(pricing_api_provider=_shared_pricing_api_provider)
+    aws_session = await _resolve_tenant_aws_session(db, tenant_id, region)
+    report = (
+        await asyncio.to_thread(engine.analyze_plan_cost, resources, region=region, aws_session=aws_session)
+        if aws_session is not None
+        else engine.analyze_plan_cost(resources, region=region)
+    )
 
     return {
         "change_id": str(change.id),
@@ -187,7 +225,8 @@ async def get_actual_aws_billing(
     if not conn:
         return AWSCostExplorerProvider().fetch_last_30_days(None)
 
-    check = AWSClientFactory().create_and_validate_session(
+    check = await asyncio.to_thread(
+        AWSClientFactory().create_and_validate_session,
         region=conn.region,
         connection_mode=conn.connection_mode,
         role_arn=conn.role_arn,
@@ -196,4 +235,4 @@ async def get_actual_aws_billing(
     if not check.connected or check.session is None:
         return AWSCostExplorerProvider().fetch_last_30_days(None)
 
-    return AWSCostExplorerProvider().fetch_last_30_days(check.session)
+    return await asyncio.to_thread(AWSCostExplorerProvider().fetch_last_30_days, check.session)

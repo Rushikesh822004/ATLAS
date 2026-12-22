@@ -33,11 +33,7 @@ async def list_debt(
         select(ResilienceDebt)
         .outerjoin(ChangeRequest, ResilienceDebt.change_request_id == ChangeRequest.id)
         .outerjoin(User, ResilienceDebt.reported_by_id == User.id)
-        .where(
-            (ChangeRequest.tenant_id == tenant_id)
-            | (User.tenant_id == tenant_id)
-            | (ResilienceDebt.change_request_id.is_(None) & ResilienceDebt.reported_by_id.is_(None))
-        )
+        .where((ChangeRequest.tenant_id == tenant_id) | (User.tenant_id == tenant_id))
     )
     if change_request_id:
         stmt = stmt.where(ResilienceDebt.change_request_id == change_request_id)
@@ -62,11 +58,7 @@ async def update_debt_status(
         .outerjoin(User, ResilienceDebt.reported_by_id == User.id)
         .where(
             ResilienceDebt.id == debt_id,
-            (
-                (ChangeRequest.tenant_id == tenant_id)
-                | (User.tenant_id == tenant_id)
-                | (ResilienceDebt.change_request_id.is_(None) & ResilienceDebt.reported_by_id.is_(None))
-            ),
+            (ChangeRequest.tenant_id == tenant_id) | (User.tenant_id == tenant_id),
         )
     )
     res = await db.execute(stmt)

@@ -92,21 +92,27 @@ async def get_dashboard_stats(
         .outerjoin(User, ResilienceDebt.reported_by_id == User.id)
         .where(
             ResilienceDebt.status.in_([DebtStatus.OPEN, DebtStatus.IN_PROGRESS]),
-            (ChangeRequest.tenant_id == tenant_id)
-            | (User.tenant_id == tenant_id)
-            | (ResilienceDebt.change_request_id.is_(None) & ResilienceDebt.reported_by_id.is_(None)),
+            (ChangeRequest.tenant_id == tenant_id) | (User.tenant_id == tenant_id),
         )
     ) or 0
 
-    # ── Tenant-scoped Security Findings ───────────────────────────────────────
-    security_count = await db.scalar(
-        select(func.count(SecurityFinding.id))
-        .join(ChangeRequest, SecurityFinding.change_request_id == ChangeRequest.id)
-        .where(
-            SecurityFinding.is_resolved.is_(False),
-            ChangeRequest.tenant_id == tenant_id,
+    # ── Tenant-scoped Security Findings (includes live AWS findings with change_request_id=None) ──
+    sec_rows = (
+        await db.execute(
+            select(SecurityFinding)
+            .outerjoin(ChangeRequest, SecurityFinding.change_request_id == ChangeRequest.id)
+            .where(
+                SecurityFinding.is_resolved.is_(False),
+                (ChangeRequest.tenant_id == tenant_id) | (SecurityFinding.change_request_id.is_(None)),
+            )
         )
-    ) or 0
+    ).scalars().all()
+    security_count = sum(
+        1
+        for sf in sec_rows
+        if sf.change_request_id is not None
+        or (isinstance(sf.evidence, dict) and sf.evidence.get("tenant_id") == tenant_id)
+    )
 
     # ── Recent active changes ─────────────────────────────────────────────────
     recent_result = await db.execute(

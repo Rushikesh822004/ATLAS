@@ -43,6 +43,32 @@ logger = get_logger(__name__)
 security = HTTPBearer()
 
 
+async def _is_revoked_by_password_change(db: AsyncSession, user_id: UUID, payload: dict) -> bool:
+    """Reject tokens issued at or before the user's latest password-change revocation timestamp."""
+    pwd_res = await db.execute(
+        select(RevokedTokenFamily)
+        .where(
+            RevokedTokenFamily.user_id == user_id,
+            RevokedTokenFamily.family_id.like("pwd-change-%"),
+        )
+        .order_by(RevokedTokenFamily.revoked_at.desc())
+        .limit(1)
+    )
+    pwd_rev = pwd_res.scalar_one_or_none()
+    if not pwd_rev or not pwd_rev.revoked_at:
+        return False
+
+    revoked_dt = pwd_rev.revoked_at if pwd_rev.revoked_at.tzinfo else pwd_rev.revoked_at.replace(tzinfo=UTC)
+    revoked_us = int(revoked_dt.timestamp() * 1_000_000)
+
+    if payload.get("iat_us") is not None:
+        token_us = int(payload["iat_us"])
+    else:
+        token_us = int(float(payload.get("iat", 0)) * 1_000_000)
+
+    return token_us <= revoked_us
+
+
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
     db: AsyncSession = Depends(get_db),
@@ -86,6 +112,14 @@ async def get_current_user(
                 detail="Session has been revoked",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+
+    # Check if user changed password after this token was issued
+    if await _is_revoked_by_password_change(db, user_id, payload):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session revoked due to password change. Re-authentication required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     result = await db.execute(select(User).where(User.id == user_id, User.is_active.is_(True)))
     user = result.scalar_one_or_none()
@@ -172,6 +206,13 @@ async def refresh_token(request: RefreshRequest, db: AsyncSession = Depends(get_
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token family has been revoked. Re-authentication required.",
+        )
+
+    # 1b. Check if user changed password after this refresh token was issued
+    if await _is_revoked_by_password_change(db, user_id, payload):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session revoked due to password change. Re-authentication required.",
         )
 
     # 2. Check if this specific JTI was already consumed
@@ -316,10 +357,11 @@ async def change_password(
 
     current_user.hashed_password = hash_password(req.new_password)
 
-    # Invalidate all sessions by creating a general user-wide revocation record
+    # Invalidate all sessions issued prior to this password change
     db.add(RevokedTokenFamily(
         family_id=f"pwd-change-{uuid.uuid4().hex}",
         user_id=current_user.id,
+        revoked_at=datetime.now(UTC),
         reason="Password changed by user",
     ))
 

@@ -60,6 +60,16 @@ class GovernanceEngine:
         risk_level = risk_level_attr.value if hasattr(risk_level_attr, "value") else str(risk_level_attr or "unknown")
         approvals_list = approvals or []
 
+        # 0. Assessment & change state completeness gate (never allow pending/analyzing/failed/unassessed changes)
+        change_status = getattr(change, "status", None)
+        change_status_str = (
+            change_status.value if hasattr(change_status, "value") else str(change_status or "")
+        ).lower()
+        if assessment is None or change_status_str in ("pending", "analyzing", "failed"):
+            blocking.append(
+                f"Incomplete or failed assessment: Change status is '{change_status_str or 'unassessed'}' and requires a completed Consequence Assessment."
+            )
+
         # 1. Passport requirement: issued OR already approved passports are valid
         passport_status = getattr(passport, "status", None)
         passport_status_str = (

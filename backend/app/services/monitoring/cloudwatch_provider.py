@@ -32,7 +32,15 @@ class CloudWatchMetricsProvider:
             }
 
         try:
-            cw = aws_session.client("cloudwatch", region_name=region)
+            try:
+                from botocore.config import Config
+                cw = aws_session.client(
+                    "cloudwatch",
+                    region_name=region,
+                    config=Config(connect_timeout=4, read_timeout=6, retries={"max_attempts": 1}),
+                )
+            except TypeError:
+                cw = aws_session.client("cloudwatch", region_name=region)
         except Exception as exc:
             return {
                 "measurement_type": "UNAVAILABLE METRICS",
@@ -50,10 +58,22 @@ class CloudWatchMetricsProvider:
             elif rtype == "aws_rds_instance" and rid:
                 queries.append(("AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", rid, "Count"))
                 queries.append(("AWS/RDS", "ReadLatency", "DBInstanceIdentifier", rid, "Seconds"))
-            elif rtype == "aws_lb" and rid:
+            elif rtype in ("aws_lb", "aws_alb") and rid:
                 # ALB ARN suffix starts after loadbalancer/
                 dim_val = rid.split("loadbalancer/", 1)[-1] if "loadbalancer/" in rid else rid
                 queries.append(("AWS/ApplicationELB", "RequestCount", "LoadBalancer", dim_val, "Count"))
+
+        if not queries:
+            return {
+                "measurement_type": "UNAVAILABLE METRICS",
+                "region": region,
+                "reason": (
+                    "No CloudWatch-monitored EC2, RDS, or Load Balancer resources exist in the matched AWS snapshot."
+                ),
+                "metrics": [],
+                "errors": [],
+                "collected_at": now.isoformat(),
+            }
 
         observed: list[dict[str, Any]] = []
         errors: list[str] = []

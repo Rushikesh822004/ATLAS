@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { changesApi, costApi } from '@/services/api'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
-import { cn } from '@/utils'
+import { cn, getApiErrorMessage } from '@/utils'
 import type { CostSummaryResponse } from '@/types'
 
 function getResourceIcon(type: string) {
@@ -41,12 +41,22 @@ export function CostPage() {
   const [region, setRegion] = useState('us-east-1')
   const [selectedChangeId, setSelectedChangeId] = useState<string>('')
 
-  const { data: changes } = useQuery({
+  const {
+    data: changes,
+    isError: isErrorChanges,
+    error: changesError,
+  } = useQuery({
     queryKey: ['changes'],
     queryFn: changesApi.list,
   })
 
-  const { data: actualBilling } = useQuery({
+  const {
+    data: actualBilling,
+    isLoading: isLoadingBilling,
+    isError: isErrorBilling,
+    error: billingError,
+    refetch: refetchBilling,
+  } = useQuery({
     queryKey: ['cost-actual-billing'],
     queryFn: () => costApi.getActualBilling(),
     retry: false,
@@ -205,6 +215,9 @@ export function CostPage() {
 
       {costData && !isLoading && !isError && (
         <div className="space-y-6">
+          <div className="p-4 rounded-lg bg-red-500/5 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="cost-changes-error" hidden={!isErrorChanges}>
+            <span>Could not load change selector: {getApiErrorMessage(changesError, 'Unable to load changes.')}</span>
+          </div>
           {/* Summary Cards */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4" data-testid="cost-summary-cards">
             <div className="atlas-card p-4 space-y-1">
@@ -250,7 +263,20 @@ export function CostPage() {
                 {costData.pricing_source || 'AWS US-East-1 Reference Estimates'}
               </p>
               <div className="text-[11px] text-gray-500 flex items-center gap-1.5 flex-wrap">
-                <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono text-[10px]">
+                <span
+                  className={cn(
+                    'px-1.5 py-0.5 rounded border font-mono text-[10px]',
+                    costData.pricing_mode?.includes('AWS PRICING API')
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
+                      : 'bg-amber-500/10 text-amber-300 border-amber-500/20'
+                  )}
+                  data-testid="cost-pricing-mode-badge"
+                >
+                  {costData.pricing_mode?.includes('AWS PRICING API')
+                    ? 'LIVE'
+                    : 'STATIC ESTIMATE'}
+                </span>
+                <span className="text-[10px] font-mono text-gray-400">
                   {costData.pricing_mode || 'STATIC CATALOG ESTIMATE'}
                 </span>
                 <span>{costData.change_title || 'Active plan'}</span>
@@ -263,19 +289,40 @@ export function CostPage() {
             <div>
               <span className="font-semibold text-white block">Actual AWS Cost Explorer Billing (Last 30 Days)</span>
               <span className="text-[11px] text-gray-400">
-                {actualBilling?.available
+                {isLoadingBilling
+                  ? 'Querying AWS Cost Explorer status...'
+                  : isErrorBilling
+                  ? `Cost Explorer query failed: ${getApiErrorMessage(billingError, 'Unable to reach Cost Explorer endpoint.')}`
+                  : actualBilling?.available
                   ? `Period ${actualBilling.period_start} to ${actualBilling.period_end} · Total: $${actualBilling.total_usd?.toFixed(2)}`
                   : actualBilling?.reason || 'Connect a read-only AWS STS role in Infrastructure -> AWS Connection to view actual Cost Explorer spend.'}
               </span>
             </div>
-            <span className={cn(
-              'text-[10px] font-mono px-2.5 py-1 rounded border self-start sm:self-center',
-              actualBilling?.available
-                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
-                : 'bg-gray-800 text-gray-400 border-gray-700'
-            )}>
-              {actualBilling?.pricing_mode || 'NOT CONNECTED'}
-            </span>
+            <div className="flex items-center gap-2 self-start sm:self-center">
+              {isErrorBilling && (
+                <button
+                  type="button"
+                  onClick={() => refetchBilling()}
+                  className="btn-secondary text-[11px] py-1 px-2.5 flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3 h-3" /> Retry
+                </button>
+              )}
+              <span className={cn(
+                'text-[10px] font-mono px-2.5 py-1 rounded border',
+                isErrorBilling
+                  ? 'bg-red-500/10 text-red-300 border-red-500/20'
+                  : actualBilling?.available
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
+                  : 'bg-gray-800 text-gray-400 border-gray-700'
+              )}>
+                {isLoadingBilling
+                  ? 'CHECKING'
+                  : isErrorBilling
+                  ? 'UNAVAILABLE'
+                  : actualBilling?.pricing_mode || 'NOT CONNECTED'}
+              </span>
+            </div>
           </div>
 
           {/* Anomaly Alerts */}

@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { simulationsApi, changesApi } from '@/services/api'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
-import { cn, timeAgo } from '@/utils'
+import { cn, timeAgo, getApiErrorMessage } from '@/utils'
 import type { SimulationScenarioItem } from '@/types'
 
 const INSTANCE_OPTIONS = [
@@ -111,20 +111,28 @@ export function SimulatorPage() {
   const [currentResult, setCurrentResult] = useState<SimulationComparisonResult | null>(null)
 
   // Fetch Change Requests for optional association
-  const { data: changes } = useQuery({
+  const {
+    data: changes,
+    isError: isErrorChanges,
+    error: changesError,
+  } = useQuery({
     queryKey: ['changes'],
     queryFn: changesApi.list,
+    retry: false,
   })
 
   // Fetch Simulation History
   const {
     data: history,
     isLoading: isLoadingHistory,
+    isError: isErrorHistory,
+    error: historyError,
     refetch: refetchHistory,
     isFetching: isFetchingHistory,
   } = useQuery<SimulationScenarioItem[]>({
     queryKey: ['simulations-history'],
     queryFn: simulationsApi.getHistory,
+    retry: false,
   })
 
   const applyPreset = (preset: typeof SCENARIO_PRESETS[0]) => {
@@ -280,6 +288,11 @@ export function SimulatorPage() {
                 </option>
               ))}
             </select>
+            {isErrorChanges && (
+              <p className="text-[11px] text-amber-300 mt-1">
+                Could not load Change Requests: {getApiErrorMessage(changesError, 'Unavailable')}
+              </p>
+            )}
           </div>
         </div>
 
@@ -574,6 +587,13 @@ export function SimulatorPage() {
             {[...Array(3)].map((_, i) => (
               <div key={i} className="skeleton h-12 rounded" />
             ))}
+          </div>
+        ) : isErrorHistory ? (
+          <div className="p-4 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="simulation-history-error">
+            <span>Failed to load simulation history: {getApiErrorMessage(historyError, 'History request failed.')}</span>
+            <button type="button" onClick={() => refetchHistory()} className="btn-secondary text-[11px] py-1 px-2.5">
+              Retry
+            </button>
           </div>
         ) : !history?.length ? (
           <div className="text-center py-8 text-gray-500 text-xs" data-testid="empty-history-notice">

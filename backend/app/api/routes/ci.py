@@ -21,6 +21,7 @@ from app.models import (
     ChangeStatus,
     ConsequencePassport,
     User,
+    UserRole,
 )
 from app.services.audit import record_audit_event
 from app.services.consequence.analyzer import ConsequenceAnalyzer
@@ -117,6 +118,12 @@ async def evaluate_ci_gate(
 
     was_fresh_passport = False
     passport = change.passport
+    if req.auto_generate_passport and not passport and current_user.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Automatic Passport generation requires Admin privileges. Engineers and reviewers may run /ci/evaluate with auto_generate_passport=false.",
+        )
+
     if req.auto_generate_passport and not passport:
         was_fresh_passport = True
         cost_impact = {
@@ -139,6 +146,18 @@ async def evaluate_ci_gate(
         )
         db.add(passport)
         await db.flush()
+        await record_audit_event(
+            db=db,
+            user=current_user,
+            action="passport_issued",
+            resource_type="consequence_passport",
+            resource_id=str(passport.id),
+            after_state={
+                "passport_number": passport.passport_number,
+                "change_id": str(change.id),
+                "source": "ci_evaluate",
+            },
+        )
 
     approvals = [] if was_fresh_passport else (passport.approval_records if passport else [])
     gov_report = GovernanceEngine().check_eligibility(

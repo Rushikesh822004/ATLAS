@@ -13,7 +13,7 @@ import { useAuthStore } from '@/app/store'
 import { DependencyGraphView } from '@/components/graph/DependencyGraphView'
 import { TermTooltip } from '@/components/common/TermTooltip'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
-import { cn, timeAgo, changeStatusConfig, severityBadgeClass, formatDate } from '@/utils'
+import { cn, timeAgo, changeStatusConfig, severityBadgeClass, formatDate, getApiErrorMessage } from '@/utils'
 import type { RiskFinding } from '@/types'
 
 function RiskFindingCard({ finding }: { finding: RiskFinding }) {
@@ -93,22 +93,41 @@ export function ChangeDetailPage() {
     enabled: !!id,
   })
 
-  const { data: costReport } = useQuery({
+  const {
+    data: costReport,
+    isLoading: isLoadingCost,
+    isError: isErrorCost,
+    error: costError,
+    refetch: refetchCost,
+  } = useQuery({
     queryKey: ['change-cost', id],
     queryFn: () => costApi.getByChangeId(id!),
     enabled: !!id,
+    retry: false,
   })
 
-  const { data: eligibility } = useQuery({
+  const {
+    data: eligibility,
+    isError: isErrorEligibility,
+    error: eligibilityError,
+    refetch: refetchEligibility,
+  } = useQuery({
     queryKey: ['change-eligibility', id],
     queryFn: () => governanceApi.checkEligibility(id!),
     enabled: !!id,
+    retry: false,
   })
 
-  const { data: secFindings } = useQuery({
+  const {
+    data: secFindings,
+    isError: isErrorSecFindings,
+    error: secFindingsError,
+    refetch: refetchSecFindings,
+  } = useQuery({
     queryKey: ['change-security', id],
     queryFn: () => securityApi.findings(true, id!),
     enabled: !!id,
+    retry: false,
   })
 
   const handleGeneratePassport = async () => {
@@ -271,7 +290,19 @@ export function ChangeDetailPage() {
           )}
 
           {/* Pre-Deployment Cost Impact & Variance (Module 08) */}
-          {costReport && (
+          {isLoadingCost ? (
+            <div className="atlas-card p-5"><div className="skeleton h-28 rounded" /></div>
+          ) : isErrorCost ? (
+            <div className="atlas-card p-5 border-red-500/20 flex items-center justify-between gap-3 text-xs text-red-300" data-testid="change-cost-error">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0" />
+                Failed to load cost impact: {getApiErrorMessage(costError, 'Unable to estimate plan cost.')}
+              </span>
+              <button type="button" onClick={() => refetchCost()} className="btn-secondary text-[11px] py-1 px-2.5">
+                Retry
+              </button>
+            </div>
+          ) : costReport ? (
             <div className="atlas-card p-5 space-y-4" data-testid="change-cost-impact">
               <div className="flex items-center justify-between pb-3 border-b border-gray-800">
                 <div className="flex items-center gap-2">
@@ -279,6 +310,14 @@ export function ChangeDetailPage() {
                   <h2 className="text-sm font-semibold text-gray-200">Pre-Deployment Cost Impact</h2>
                   <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                     Module 08
+                  </span>
+                  <span className={cn(
+                    'text-[10px] font-mono px-1.5 py-0.5 rounded border',
+                    costReport.pricing_mode?.includes('AWS PRICING API')
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
+                      : 'bg-amber-500/10 text-amber-300 border-amber-500/20'
+                  )}>
+                    {costReport.pricing_mode?.includes('AWS PRICING API') ? 'LIVE' : 'STATIC ESTIMATE'}
                   </span>
                 </div>
                 <span
@@ -406,7 +445,7 @@ export function ChangeDetailPage() {
                 * Cost estimates modeled using static AWS US-East-1 on-demand reference rates (730 hrs/month). This does not reflect live AWS Cost Explorer billing.
               </div>
             </div>
-          )}
+          ) : null}
 
           {/* Interactive Dependency Graph & Blast Radius */}
           {assessment?.dependency_graph && (
@@ -426,6 +465,17 @@ export function ChangeDetailPage() {
           )}
 
           {/* Security Findings for this Change */}
+          {isErrorSecFindings && (
+            <div className="atlas-card p-4 border-red-500/20 flex items-center justify-between gap-3 text-xs text-red-300" data-testid="change-security-error">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0" />
+                Failed to load security findings: {getApiErrorMessage(secFindingsError, 'Security query failed.')}
+              </span>
+              <button type="button" onClick={() => refetchSecFindings()} className="btn-secondary text-[11px] py-1 px-2.5">
+                Retry
+              </button>
+            </div>
+          )}
           {secFindings && secFindings.length > 0 && (
             <div className="atlas-card p-5 space-y-3">
               <div className="flex items-center justify-between">
@@ -551,7 +601,14 @@ export function ChangeDetailPage() {
           )}
 
           {/* Governance Gate Summary Card */}
-          {eligibility && (
+          {isErrorEligibility ? (
+            <div className="atlas-card p-4 border-red-500/20 text-xs text-red-300 space-y-2" data-testid="change-governance-error">
+              <p>Failed to evaluate governance gate: {getApiErrorMessage(eligibilityError, 'Eligibility check failed.')}</p>
+              <button type="button" onClick={() => refetchEligibility()} className="btn-secondary text-[11px] py-1 px-2.5">
+                Retry
+              </button>
+            </div>
+          ) : eligibility && (
             <div className="atlas-card p-5 space-y-3" data-testid="change-governance-summary">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Governance Gate</h3>

@@ -4,6 +4,7 @@ Snapshots, resource discovery, and Boto3 credential chain integration.
 """
 from __future__ import annotations
 
+import asyncio
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -470,7 +471,8 @@ async def trigger_snapshot(
     from app.services.aws.discovery_service import AWSDiscoveryService
     from app.services.aws.security_auditor import AWSSecurityAuditor
 
-    check = AWSClientFactory().create_and_validate_session(
+    check = await asyncio.to_thread(
+        AWSClientFactory().create_and_validate_session,
         region=region,
         connection_mode="ambient_iam",
     )
@@ -482,7 +484,8 @@ async def trigger_snapshot(
 
     tenant_id = getattr(current_user, "tenant_id", "default")
     collector = AWSDiscoveryService()
-    outcome = collector.collect_into_memory(
+    outcome = await asyncio.to_thread(
+        collector.collect_into_memory,
         aws_session=check.session,
         account_id=check.account_id or "unknown",
         region=check.region,

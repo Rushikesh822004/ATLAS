@@ -80,6 +80,18 @@ class AWSClientFactory:
     ) -> AWSConnectionValidationResult:
         clean_region = (region or get_settings().AWS_DEFAULT_REGION or "us-east-1").strip()
 
+        if connection_mode == "ambient_iam" and not get_settings().ATLAS_ALLOW_AMBIENT_IAM:
+            return AWSConnectionValidationResult(
+                connected=False,
+                status="error",
+                connection_mode=connection_mode,
+                region=clean_region,
+                reason=(
+                    "Ambient IAM credential mode is disabled by server configuration "
+                    "(ATLAS_ALLOW_AMBIENT_IAM=false). Use scoped sts_assume_role instead."
+                ),
+            )
+
         try:
             boto3 = self._load_boto3()
         except ImportError:

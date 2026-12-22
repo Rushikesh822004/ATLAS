@@ -41,7 +41,7 @@ async def list_findings(
     if change_request_id:
         query = query.where(SecurityFinding.change_request_id == change_request_id)
 
-    result = await db.execute(query.order_by(SecurityFinding.found_at.desc()).limit(200))
+    result = await db.execute(query.order_by(SecurityFinding.found_at.desc()))
     rows = result.scalars().all()
     filtered = []
     for f in rows:
@@ -51,6 +51,8 @@ async def list_findings(
         if detection_source and ev.get("detection_source", "terraform_plan") != detection_source:
             continue
         filtered.append(f)
+        if len(filtered) >= 200:
+            break
     return filtered
 
 

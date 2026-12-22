@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     AWS_SECRET_ACCESS_KEY: str | None = None
     AWS_DEFAULT_REGION: str = "us-east-1"
     AWS_S3_PASSPORT_BUCKET: str | None = None
+    ATLAS_ALLOW_AMBIENT_IAM: bool = False
 
     @property
     def aws_configured(self) -> bool:
@@ -102,8 +103,27 @@ class Settings(BaseSettings):
 
     @property
     def passport_key(self) -> str:
-        """Use dedicated key or fall back to SECRET_KEY (development only)."""
-        return self.PASSPORT_SIGNING_KEY or self.SECRET_KEY
+        """
+        Resolve dedicated Passport signing key separately from JWT SECRET_KEY.
+        Priority: ATLAS_PASSPORT_SECRET_KEY > PASSPORT_SIGNING_KEY > dev-only fallback.
+        Never permits reusing JWT SECRET_KEY or missing dedicated key in production.
+        """
+        candidate = (
+            (self.ATLAS_PASSPORT_SECRET_KEY or "").strip()
+            or (self.PASSPORT_SIGNING_KEY or "").strip()
+        )
+        is_prod = self.ENVIRONMENT.strip().lower() == "production"
+        if candidate:
+            if is_prod and candidate == self.SECRET_KEY:
+                raise ValueError(
+                    "ATLAS_PASSPORT_SECRET_KEY must be distinct from JWT SECRET_KEY in production."
+                )
+            return candidate
+        if is_prod:
+            raise ValueError(
+                "ATLAS_PASSPORT_SECRET_KEY must be explicitly configured in production."
+            )
+        return "atlas-dev-passport-signing-key-CHANGE-IN-PRODUCTION-v1"
 
 
 @lru_cache

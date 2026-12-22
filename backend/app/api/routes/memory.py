@@ -140,8 +140,8 @@ async def list_audit_events(
     tenant_id = getattr(current_user, "tenant_id", "default")
     stmt = (
         select(AuditEvent)
-        .outerjoin(User, AuditEvent.user_id == User.id)
-        .where((User.tenant_id == tenant_id) | (AuditEvent.user_id.is_(None)))
+        .join(User, AuditEvent.user_id == User.id)
+        .where(User.tenant_id == tenant_id)
         .options(selectinload(AuditEvent.user))
         .order_by(AuditEvent.occurred_at.desc())
         .limit(limit)

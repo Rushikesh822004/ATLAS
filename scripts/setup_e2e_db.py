@@ -182,8 +182,9 @@ def setup_and_seed():
         ]
         session.add_all(resources)
 
-        # 2 Clean Resilience Debt Items in OPEN status
+        # 2 Clean Resilience Debt Items in OPEN status (explicitly scoped to default tenant admin)
         debt1 = ResilienceDebt(
+            reported_by_id=admin.id,
             title="Unverified database backup before deletion: aws_rds_instance.primary_db",
             description="RDS instance is scheduled for deletion without pre-flight backup snapshot confirmation.",
             severity=Severity.CRITICAL,
@@ -196,6 +197,7 @@ def setup_and_seed():
             accepted_at=None,
         )
         debt2 = ResilienceDebt(
+            reported_by_id=admin.id,
             title="Verify instance monitoring for aws_instance.api_gateway_node",
             description="Instance monitoring frequency should be set to detailed for production api gateway.",
             severity=Severity.LOW,

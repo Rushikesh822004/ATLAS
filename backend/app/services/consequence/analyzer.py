@@ -17,8 +17,10 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.policy import get_active_policy
 from app.models import (
@@ -30,6 +32,7 @@ from app.models import (
     RiskLevel,
     SecurityFinding,
     Severity,
+    TenantPlatformSetting,
 )
 from app.services.cost.cost_engine import CostIntelligenceEngine
 from app.services.graph.dependency_graph import DependencyGraphEngine
@@ -117,27 +120,55 @@ class ConsequenceAnalyzer:
         graph_data, blast_radius = self.graph_engine.build_from_parsed_resources(resources)
 
         # ── 2. Run pre-deployment cost analysis (Module 08) ───────────────────
-        cost_report = self.cost_engine.analyze_plan_cost(resources)
+        plan_region = None
+        variables = parsed.get("variables")
+        if isinstance(variables, dict):
+            reg_var = variables.get("region")
+            if isinstance(reg_var, dict) and isinstance(reg_var.get("value"), str) and reg_var["value"].strip():
+                plan_region = reg_var["value"].strip().lower()
+
+        tenant_region = None
+        tenant_id = getattr(change, "tenant_id", None)
+        if tenant_id and self.db is not None:
+            setting_row = (
+                await self.db.execute(
+                    select(TenantPlatformSetting).where(TenantPlatformSetting.tenant_id == tenant_id)
+                )
+            ).scalar_one_or_none()
+            if setting_row and setting_row.default_region:
+                tenant_region = setting_row.default_region.strip().lower()
+
+        effective_region = plan_region or tenant_region or get_settings().AWS_DEFAULT_REGION or "us-east-1"
+        cost_report = self.cost_engine.analyze_plan_cost(resources, region=effective_region)
 
         # ── 3. Run deterministic per-resource & cross-resource checks ─────────
         risk_findings: list[dict] = []
         security_findings: list[dict] = []
         debt_items: list[dict] = []
 
-        # Track helper S3 resources across the whole plan for SEC-003/SEC-004
-        s3_encryption_configs = {
-            r.get("after_config", {}).get("bucket")
-            for r in resources
-            if r.get("resource_type") == "aws_s3_bucket_server_side_encryption_configuration"
-            and r.get("action") != "delete"
-            and isinstance(r.get("after_config"), dict)
-        }
-        s3_public_blocks = {
-            (r.get("after_config") or {}).get("bucket"): (r.get("after_config") or {})
-            for r in resources
-            if r.get("resource_type") == "aws_s3_bucket_public_access_block"
-            and r.get("action") != "delete"
-        }
+        # Track helper S3 resources across the whole plan by explicit bucket name AND Terraform dependency target address
+        s3_encryption_configs: set[str] = set()
+        s3_public_blocks: dict[str, dict[str, Any]] = {}
+        for r in resources:
+            if r.get("action") == "delete":
+                continue
+            rt = r.get("resource_type")
+            ac = r.get("after_config") if isinstance(r.get("after_config"), dict) else {}
+            dep_targets = [
+                dep.get("target")
+                for dep in (r.get("dependencies") or [])
+                if isinstance(dep, dict) and isinstance(dep.get("target"), str)
+            ]
+            if rt == "aws_s3_bucket_server_side_encryption_configuration":
+                if ac.get("bucket"):
+                    s3_encryption_configs.add(str(ac["bucket"]))
+                for tgt in dep_targets:
+                    s3_encryption_configs.add(tgt)
+            elif rt == "aws_s3_bucket_public_access_block":
+                if ac.get("bucket"):
+                    s3_public_blocks[str(ac["bucket"])] = ac
+                for tgt in dep_targets:
+                    s3_public_blocks[tgt] = ac
 
         for resource in resources:
             findings = self._analyze_resource(
@@ -454,28 +485,43 @@ class ConsequenceAnalyzer:
                         continue
                     cidrs = (rule.get("cidr_blocks") or []) + (rule.get("ipv6_cidr_blocks") or [])
                     if "0.0.0.0/0" in cidrs or "::/0" in cidrs:
-                        from_port = rule.get("from_port", 0)
-                        to_port = rule.get("to_port", 0)
+                        raw_from = rule.get("from_port")
+                        raw_to = rule.get("to_port")
+                        from_port = raw_from if isinstance(raw_from, int) and not isinstance(raw_from, bool) else None
+                        to_port = raw_to if isinstance(raw_to, int) and not isinstance(raw_to, bool) else None
                         proto = str(rule.get("protocol", "-1")).lower()
                         admin_ports = {22, 3389, 5432, 3306, 27017, 6379}
                         is_critical_port = (
                             proto == "-1"
-                            or from_port == 0 and to_port >= 65535
-                            or any(from_port <= p <= to_port for p in admin_ports if isinstance(from_port, int) and isinstance(to_port, int))
+                            or (
+                                from_port is not None
+                                and to_port is not None
+                                and (
+                                    (from_port == 0 and to_port >= 65535)
+                                    or any(from_port <= p <= to_port for p in admin_ports)
+                                )
+                            )
+                            or (from_port in admin_ports)
+                            or (to_port in admin_ports)
+                        )
+                        port_label = (
+                            f"{from_port}-{to_port}"
+                            if from_port is not None and to_port is not None and from_port != to_port
+                            else str(from_port if from_port is not None else (to_port if to_port is not None else "all"))
                         )
                         sec_sev = "critical" if is_critical_port else "high"
                         security.append({
                             "check_id": "SEC-001",
                             "title": f"Unrestricted public ingress ({'0.0.0.0/0' if '0.0.0.0/0' in cidrs else '::/0'}) in {address}",
                             "description": (
-                                f"Security group '{address}' permits inbound {proto.upper()} traffic on port(s) {from_port}-{to_port} "
+                                f"Security group '{address}' permits inbound {proto.upper()} traffic on port(s) {port_label} "
                                 "from the entire internet."
                             ),
                             "severity": sec_sev,
                             "affected_resources": [address],
                             "evidence": {
                                 "cidr_blocks": cidrs,
-                                "port": f"{from_port}-{to_port}" if from_port != to_port else str(from_port),
+                                "port": port_label,
                                 "protocol": proto.upper(),
                                 "rule": rule,
                                 "why_it_matters": "Open CIDR blocks allow automated bots worldwide to probe sensitive ports.",
@@ -487,27 +533,50 @@ class ConsequenceAnalyzer:
 
         # ── 4. IAM Least-Privilege Checks (SEC-002) ──────────────────────────
         if resource_type in ("aws_iam_role", "aws_iam_policy", "aws_iam_role_policy") and action in ("create", "update", "replace"):
-            raw_pol = _get_effective_after(resource, "policy") or _get_effective_after(resource, "assume_role_policy")
-            doc = _parse_iam_policy_doc(raw_pol)
+            policy_candidates: list[Any] = [
+                _get_effective_after(resource, "policy"),
+                _get_effective_after(resource, "assume_role_policy"),
+            ]
+            inline_policies = _get_effective_after(resource, "inline_policy")
+            if isinstance(inline_policies, list):
+                for ip in inline_policies:
+                    if isinstance(ip, dict) and ip.get("policy"):
+                        policy_candidates.append(ip.get("policy"))
+
             has_wildcard = False
             wildcard_stmts = []
-            if doc and isinstance(doc.get("Statement"), list):
-                for stmt in doc["Statement"]:
-                    if not isinstance(stmt, dict):
-                        continue
-                    act = stmt.get("Action")
-                    res = stmt.get("Resource")
-                    eff = stmt.get("Effect", "Allow")
-                    if eff == "Allow" and (act == "*" or (isinstance(act, list) and "*" in act) or res == "*" or (isinstance(res, list) and "*" in res)):
-                        has_wildcard = True
-                        wildcard_stmts.append(stmt)
+            for raw_pol in policy_candidates:
+                doc = _parse_iam_policy_doc(raw_pol)
+                if doc and isinstance(doc.get("Statement"), list):
+                    for stmt in doc["Statement"]:
+                        if not isinstance(stmt, dict):
+                            continue
+                        act = stmt.get("Action")
+                        res = stmt.get("Resource")
+                        eff = stmt.get("Effect", "Allow")
+                        if eff == "Allow" and (
+                            act == "*"
+                            or (isinstance(act, list) and "*" in act)
+                            or res == "*"
+                            or (isinstance(res, list) and "*" in res)
+                        ):
+                            has_wildcard = True
+                            wildcard_stmts.append(stmt)
+
+            managed_arns = _get_effective_after(resource, "managed_policy_arns")
+            if isinstance(managed_arns, list) and any(
+                str(a).endswith("/AdministratorAccess") or str(a).endswith("/PowerUserAccess")
+                for a in managed_arns
+            ):
+                has_wildcard = True
+                wildcard_stmts.append({"managed_policy_arns": managed_arns})
 
             if has_wildcard:
                 security.append({
                     "check_id": "SEC-002",
                     "title": f"Overly permissive wildcard IAM policy in {address}",
                     "description": (
-                        f"IAM resource '{address}' grants wildcard ('*') Action or Resource permissions, violating least privilege."
+                        f"IAM resource '{address}' grants wildcard ('*') Action/Resource or broad managed policy permissions, violating least privilege."
                     ),
                     "severity": "high",
                     "affected_resources": [address],
@@ -518,20 +587,6 @@ class ConsequenceAnalyzer:
                         "why_it_matters": "Wildcard IAM privileges allow lateral movement across your AWS account if credentials leak.",
                     },
                     "remediation": "Scope IAM Actions (e.g. s3:GetObject) and Resource ARNs to only the minimum required resources.",
-                })
-            else:
-                security.append({
-                    "check_id": "SEC-002",
-                    "title": f"IAM permission change requires review: {address}",
-                    "description": f"IAM resource '{address}' is being {action}d. Verify policy scope aligns with least-privilege rules.",
-                    "severity": "medium",
-                    "affected_resources": [address],
-                    "evidence": {
-                        "resource_type": resource_type,
-                        "action": action,
-                        "why_it_matters": "Identity changes control who and what can access cloud data.",
-                    },
-                    "remediation": "Validate IAM permissions using AWS IAM Access Analyzer before approval.",
                 })
 
         # ── 5. Storage Encryption & Public S3 Exposure (SEC-003 & SEC-004) ────
@@ -569,7 +624,7 @@ class ConsequenceAnalyzer:
                     "remediation": "Remove public ACL, enforce private access, and attach aws_s3_bucket_public_access_block with all 4 blocks enabled.",
                 })
 
-            has_sse = bool(sse_inline) or (bucket_name in s3_encryption_configs)
+            has_sse = bool(sse_inline) or (address in s3_encryption_configs) or (bool(bucket_name) and str(bucket_name) in s3_encryption_configs)
             if not has_sse:
                 security.append({
                     "check_id": "SEC-003",
@@ -584,7 +639,7 @@ class ConsequenceAnalyzer:
                     "remediation": "Add an aws_s3_bucket_server_side_encryption_configuration resource for this bucket.",
                 })
 
-            pab = s3_public_blocks.get(bucket_name) if bucket_name else None
+            pab = s3_public_blocks.get(address) or (s3_public_blocks.get(str(bucket_name)) if bucket_name else None)
             if pab and any(pab.get(k) is False for k in ("block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets")):
                 security.append({
                     "check_id": "SEC-004",
@@ -680,7 +735,7 @@ class ConsequenceAnalyzer:
                 "title": f"Moderate monthly cost increase (+${cost_report.monthly_net_delta:.2f}/mo)",
                 "description": (
                     f"Estimated monthly expenditure increases by ${cost_report.monthly_net_delta:.2f}/month "
-                    f"({cost_report.percentage_change:+.1f}%) using US-East-1 static reference rates."
+                    f"({cost_report.percentage_change:+.1f}%) using {cost_report.region} static reference rates."
                 ),
                 "evidence": {
                     "monthly_net_delta": cost_report.monthly_net_delta,

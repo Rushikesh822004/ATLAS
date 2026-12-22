@@ -57,7 +57,13 @@ class AWSSecurityAuditor:
                             proto == "-1"
                             or from_p in SENSITIVE_ADMIN_PORTS
                             or to_p in SENSITIVE_ADMIN_PORTS
-                            or (isinstance(from_p, int) and isinstance(to_p, int) and from_p <= 22 <= to_p)
+                            or (
+                                isinstance(from_p, int)
+                                and not isinstance(from_p, bool)
+                                and isinstance(to_p, int)
+                                and not isinstance(to_p, bool)
+                                and any(from_p <= p <= to_p for p in SENSITIVE_ADMIN_PORTS)
+                            )
                         )
                         findings.append({
                             "check_id": "AWS-SEC-001",

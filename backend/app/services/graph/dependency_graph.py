@@ -12,6 +12,7 @@ Edge Direction Semantics (STRICT):
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 try:
     import networkx as nx
@@ -297,6 +298,13 @@ class DependencyGraphEngine:
                         undirected_adj[other_addr].add(address)
 
         articulation_points = find_articulation_points_hopcroft_tarjan(undirected_adj)
+        is_dag, critical_paths = self._compute_dag_and_critical_paths(
+            upstream_map=upstream_map,
+            dependents_map=dependents_map,
+            node_meta=resource_map,
+        )
+        max_in_degree = max((len(v) for v in dependents_map.values()), default=0)
+        max_out_degree = max((len(v) for v in upstream_map.values()), default=0)
 
         visited_cc: set[str] = set()
         cc_count = 0
@@ -365,17 +373,117 @@ class DependencyGraphEngine:
                 "node_count": len(nodes),
                 "edge_count": len(edges),
                 "density": round(len(edges) / (len(nodes) * (len(nodes) - 1)), 4) if len(nodes) > 1 else 0.0,
-                "is_dag": True,
+                "is_dag": is_dag,
+                "max_in_degree": max_in_degree,
+                "max_out_degree": max_out_degree,
                 "inferred_edge_count": sum(1 for e in edges if e["is_inferred"]),
                 "explicit_edge_count": sum(1 for e in edges if not e["is_inferred"]),
             },
             "single_points_of_failure": articulation_points,
-            "critical_paths": [],
+            "critical_paths": critical_paths,
             "connected_components": cc_count,
             "inferred_relationships_count": sum(1 for e in edges if e["is_inferred"]),
             "explicit_relationships_count": sum(1 for e in edges if not e["is_inferred"]),
         }
         return graph_data, blast_radius
+
+    def _compute_dag_and_critical_paths(
+        self,
+        *,
+        upstream_map: dict[str, list[str]],
+        dependents_map: dict[str, list[str]],
+        node_meta: dict[str, dict[str, Any]],
+    ) -> tuple[bool, list[list[str]]]:
+        """
+        Compute true DAG status via Kahn's topological sort and derive valid directed
+        dependency chains (`source -> target`) without alphabetical sorting or cycle crashes.
+        """
+        all_ids = list(node_meta.keys())
+        if not all_ids:
+            return True, []
+
+        in_deg: dict[str, int] = {nid: len(dependents_map.get(nid, [])) for nid in all_ids}
+        queue = [nid for nid in all_ids if in_deg[nid] == 0]
+        topo_order: list[str] = []
+        idx = 0
+        while idx < len(queue):
+            u = queue[idx]
+            idx += 1
+            topo_order.append(u)
+            for v in upstream_map.get(u, []):
+                if v in in_deg:
+                    in_deg[v] -= 1
+                    if in_deg[v] == 0:
+                        queue.append(v)
+
+        is_dag = len(topo_order) == len(all_ids)
+        if not is_dag:
+            return False, []
+
+        # Longest directed path starting from each node u following u -> target dependencies
+        out_len: dict[str, int] = {nid: 1 for nid in all_ids}
+        next_hop: dict[str, str | None] = {nid: None for nid in all_ids}
+        for u in reversed(topo_order):
+            best_v: str | None = None
+            best_len = 0
+            for v in upstream_map.get(u, []):
+                if out_len.get(v, 0) > best_len:
+                    best_len = out_len[v]
+                    best_v = v
+            if best_v is not None:
+                out_len[u] = 1 + best_len
+                next_hop[u] = best_v
+
+        def _trace_from(start: str) -> list[str]:
+            path = [start]
+            curr = next_hop.get(start)
+            while curr is not None:
+                path.append(curr)
+                curr = next_hop.get(curr)
+            return path
+
+        # Longest path ending at each node u following dependent -> ... -> u edges
+        in_len: dict[str, int] = {nid: 1 for nid in all_ids}
+        prev_hop: dict[str, str | None] = {nid: None for nid in all_ids}
+        for v in topo_order:
+            best_u: str | None = None
+            best_len = 0
+            for u in dependents_map.get(v, []):
+                if in_len.get(u, 0) > best_len:
+                    best_len = in_len[u]
+                    best_u = u
+            if best_u is not None:
+                in_len[v] = 1 + best_len
+                prev_hop[v] = best_u
+
+        def _trace_into(target: str) -> list[str]:
+            rev = [target]
+            curr = prev_hop.get(target)
+            while curr is not None:
+                rev.append(curr)
+                curr = prev_hop.get(curr)
+            rev.reverse()
+            return rev
+
+        critical_paths: list[list[str]] = []
+        best_start = max(all_ids, key=lambda nid: out_len[nid])
+        longest = _trace_from(best_start)
+        if len(longest) > 1:
+            critical_paths.append(longest)
+
+        for nid, meta in node_meta.items():
+            if len(critical_paths) >= 5:
+                break
+            if meta.get("is_destructive") or meta.get("is_critical"):
+                into_path = _trace_into(nid)
+                if len(into_path) > 1 and into_path not in critical_paths:
+                    critical_paths.append(into_path)
+                elif len(out_len) > 0:
+                    from_path = _trace_from(nid)
+                    if len(from_path) > 1 and from_path not in critical_paths:
+                        critical_paths.append(from_path)
+
+        return True, critical_paths
 
     def _explain_criticality(
         self,
@@ -419,21 +527,14 @@ class DependencyGraphEngine:
             in_degree = {}
             out_degree = {}
 
-        critical_paths: list[list[str]] = []
-        try:
-            if nx.is_directed_acyclic_graph(graph):
-                longest = nx.dag_longest_path(graph)
-                if len(longest) > 1:
-                    critical_paths.append(longest)
-                for node, attrs in graph.nodes(data=True):
-                    if (attrs.get("is_destructive") or attrs.get("is_critical")) and len(critical_paths) < 5:
-                        predecessors = sorted(list(nx.ancestors(graph.reverse(), node)))
-                        if predecessors:
-                            candidate = predecessors[:3] + [node]
-                            if candidate not in critical_paths:
-                                critical_paths.append(candidate)
-        except Exception:
-            critical_paths = []
+        upstream_map = {n: list(graph.successors(n)) for n in graph.nodes()}
+        dependents_map = {n: list(graph.predecessors(n)) for n in graph.nodes()}
+        node_meta = {n: dict(attrs) for n, attrs in graph.nodes(data=True)}
+        is_dag, critical_paths = self._compute_dag_and_critical_paths(
+            upstream_map=upstream_map,
+            dependents_map=dependents_map,
+            node_meta=node_meta,
+        )
 
         edges_data = list(graph.edges(data=True))
         inferred_count = sum(1 for _, _, a in edges_data if a.get("is_inferred"))
@@ -450,7 +551,7 @@ class DependencyGraphEngine:
                 "node_count": graph.number_of_nodes(),
                 "edge_count": graph.number_of_edges(),
                 "density": round(nx.density(graph), 4),
-                "is_dag": nx.is_directed_acyclic_graph(graph),
+                "is_dag": is_dag,
                 "max_in_degree": max(in_degree.values(), default=0),
                 "max_out_degree": max(out_degree.values(), default=0),
                 "inferred_edge_count": inferred_count,

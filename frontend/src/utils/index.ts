@@ -120,6 +120,25 @@ export function formatNumber(n: number): string {
   return n.toLocaleString();
 }
 
+/** Extract an understandable human-readable message from an Axios/API error. */
+export function getApiErrorMessage(err: unknown, fallback = 'Request failed. Please try again.'): string {
+  if (!err) return fallback;
+  const anyErr = err as { response?: { data?: { detail?: unknown; message?: string } }; message?: string };
+  const detail = anyErr?.response?.data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0] as { msg?: string };
+    if (first?.msg) return String(first.msg);
+  }
+  if (typeof anyErr?.response?.data?.message === 'string' && anyErr.response.data.message.trim()) {
+    return anyErr.response.data.message;
+  }
+  if (typeof anyErr?.message === 'string' && anyErr.message.trim()) {
+    return anyErr.message;
+  }
+  return fallback;
+}
+
 /** Format percentage */
 export function formatPercent(n: number, decimals = 1): string {
   return `${n.toFixed(decimals)}%`;

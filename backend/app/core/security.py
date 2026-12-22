@@ -48,6 +48,7 @@ def create_access_token(
     payload = {
         "sub": str(subject),
         "iat": now,
+        "iat_us": int(now.timestamp() * 1_000_000),
         "exp": expire,
         "type": "access",
         "jti": jti or uuid.uuid4().hex,
@@ -72,6 +73,7 @@ def create_refresh_token(
     payload = {
         "sub": str(subject),
         "iat": now,
+        "iat_us": int(now.timestamp() * 1_000_000),
         "exp": expire,
         "type": "refresh",
         "jti": jti or uuid.uuid4().hex,

@@ -8,6 +8,20 @@ import { ModuleGuide } from '@/components/common/ModuleGuide'
 import { cn, severityBadgeClass, timeAgo, formatLocalDateTime } from '@/utils'
 import type { SecurityFindingItem, ChangeRequest } from '@/types'
 
+export function formatSecurityRulePort(evidence?: Record<string, unknown>): string | null {
+  const rule = evidence?.rule as Record<string, unknown> | undefined
+  const rawPort = evidence?.port
+  if (rawPort !== undefined && rawPort !== null && String(rawPort) !== '') {
+    return String(rawPort)
+  }
+  const fp = rule?.from_port
+  const tp = rule?.to_port
+  if (fp !== undefined && fp !== null) {
+    return `port ${String(fp)}${tp !== undefined && tp !== null && String(tp) !== String(fp) ? `-${String(tp)}` : ''}`
+  }
+  return null
+}
+
 export function SecurityPage() {
   const { user } = useAuthStore()
   const canResolve = user?.role === 'admin' || user?.role === 'reviewer'
@@ -15,7 +29,7 @@ export function SecurityPage() {
   const [sourceFilter, setSourceFilter] = useState<string>('all')
   const [includeResolved, setIncludeResolved] = useState(false)
   const [resolvingId, setResolvingId] = useState<string | null>(null)
-  const [actionMsg, setActionMsg] = useState<string | null>(null)
+  const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   const { data: changes } = useQuery<ChangeRequest[]>({
     queryKey: ['changes'],
@@ -33,10 +47,10 @@ export function SecurityPage() {
     setActionMsg(null)
     try {
       await securityApi.resolve(findingId)
-      setActionMsg('Security finding marked as verified & resolved (audit trail recorded).')
+      setActionMsg({ type: 'success', text: 'Security finding marked as verified & resolved (audit trail recorded).' })
       await refetch()
     } catch (err: any) {
-      setActionMsg(err?.response?.data?.detail || 'Failed to resolve security finding.')
+      setActionMsg({ type: 'error', text: err?.response?.data?.detail || 'Failed to resolve security finding.' })
     } finally {
       setResolvingId(null)
     }
@@ -150,8 +164,16 @@ export function SecurityPage() {
       </div>
 
       {actionMsg && (
-        <div className="p-3 rounded-lg bg-emerald-950/30 border border-emerald-800/40 text-xs text-emerald-300">
-          {actionMsg}
+        <div
+          className={cn(
+            'p-3 rounded-lg border text-xs',
+            actionMsg.type === 'error'
+              ? 'bg-red-950/30 border-red-800/50 text-red-300'
+              : 'bg-emerald-950/30 border-emerald-800/40 text-emerald-300'
+          )}
+          data-testid={actionMsg.type === 'error' ? 'security-action-error' : 'security-action-success'}
+        >
+          {actionMsg.text}
         </div>
       )}
 
@@ -199,7 +221,7 @@ export function SecurityPage() {
             {findings.map((f: SecurityFindingItem) => {
               const rule = f.evidence?.rule as Record<string, unknown> | undefined
               const proto = (f.evidence?.protocol || (rule?.protocol ? String(rule.protocol).toUpperCase() : null)) as string | null
-              const port = f.evidence?.port ? String(f.evidence.port) : (rule?.from_port ? `port ${String(rule.from_port)}` : null)
+              const port = formatSecurityRulePort(f.evidence)
               const cidrs = (f.evidence?.cidr_blocks || rule?.cidr_blocks) as string[] | undefined
               const why = f.evidence?.why_it_matters as string | undefined
               const source = String(f.evidence?.detection_source || 'terraform_plan')

@@ -15,7 +15,7 @@ import {
 import { changesApi, governanceApi } from '@/services/api'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
 import { useAuthStore } from '@/app/store'
-import { cn, formatDate, severityBadgeClass } from '@/utils'
+import { cn, formatDate, severityBadgeClass, getApiErrorMessage } from '@/utils'
 
 export function GovernancePage() {
   const [searchParams] = useSearchParams()
@@ -31,9 +31,15 @@ export function GovernancePage() {
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
-  const { data: changes } = useQuery({
+  const {
+    data: changes,
+    isError: isErrorChanges,
+    error: changesError,
+    refetch: refetchChanges,
+  } = useQuery({
     queryKey: ['changes'],
     queryFn: changesApi.list,
+    retry: false,
   })
 
   useEffect(() => {
@@ -45,25 +51,37 @@ export function GovernancePage() {
   const {
     data: eligibility,
     isLoading: isLoadingEligibility,
+    isError: isErrorEligibility,
+    error: eligibilityError,
     refetch: refetchEligibility,
   } = useQuery({
     queryKey: ['governance-eligibility', selectedChangeId],
     queryFn: () => governanceApi.checkEligibility(selectedChangeId),
     enabled: !!selectedChangeId,
+    retry: false,
   })
 
   const {
     data: approvalsData,
     isLoading: isLoadingApprovals,
+    isError: isErrorApprovals,
+    error: approvalsError,
     refetch: refetchApprovals,
   } = useQuery({
     queryKey: ['governance-approvals'],
     queryFn: () => governanceApi.listApprovals(),
+    retry: false,
   })
 
-  const { data: policyData } = useQuery({
+  const {
+    data: policyData,
+    isError: isErrorPolicy,
+    error: policyError,
+    refetch: refetchPolicy,
+  } = useQuery({
     queryKey: ['governance-policy'],
     queryFn: governanceApi.getPolicy,
+    retry: false,
   })
 
   const canApprove = user?.role === 'admin' || user?.role === 'reviewer'
@@ -137,7 +155,12 @@ export function GovernancePage() {
       />
 
       {/* Active Authoritative Policy */}
-      {policyData && (
+      {isErrorPolicy ? (
+        <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="governance-policy-error">
+          <span>Failed to load authoritative governance policy: {getApiErrorMessage(policyError, 'Policy unavailable.')}</span>
+          <button type="button" onClick={() => refetchPolicy()} className="btn-secondary text-[11px] py-1 px-2.5">Retry</button>
+        </div>
+      ) : policyData && (
         <div className="p-3.5 rounded-lg bg-gray-900 border border-gray-800 text-xs flex flex-wrap items-center justify-between gap-2" data-testid="governance-policy-bar">
           <div className="flex flex-wrap items-center gap-3 text-gray-300">
             <span className="font-semibold text-indigo-300">Authoritative Policy:</span>
@@ -172,6 +195,12 @@ export function GovernancePage() {
             </option>
           ))}
         </select>
+        {isErrorChanges && (
+          <div className="p-2.5 rounded bg-red-500/10 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="gov-changes-error">
+            <span>Failed to load change requests: {getApiErrorMessage(changesError, 'Changes query failed.')}</span>
+            <button type="button" onClick={() => refetchChanges()} className="btn-secondary text-[11px] py-1 px-2.5">Retry</button>
+          </div>
+        )}
       </div>
 
       {/* Eligibility Evaluation */}
@@ -200,6 +229,11 @@ export function GovernancePage() {
 
             {isLoadingEligibility ? (
               <div className="skeleton h-32 rounded" />
+            ) : isErrorEligibility ? (
+              <div className="p-4 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-300 space-y-2" data-testid="governance-eligibility-error">
+                <p>Failed to evaluate deployment eligibility: {getApiErrorMessage(eligibilityError, 'Eligibility check failed.')}</p>
+                <button type="button" onClick={() => refetchEligibility()} className="btn-secondary text-[11px] py-1 px-2.5">Retry</button>
+              </div>
             ) : eligibility ? (
               <div className="space-y-4 text-xs">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -329,7 +363,7 @@ export function GovernancePage() {
 
                 {eligibility.approvals_required >= 2 && (
                   <p className="text-[11px] text-amber-300/90 leading-relaxed">
-                    Dual-approval policy active: high/critical changes require 2 separate user accounts (e.g., Admin + Engineer) to sign off.
+                    Dual-approval policy active: high/critical changes require 2 separate authorized reviewers (e.g., Admin + Reviewer) to sign off.
                   </p>
                 )}
 
@@ -364,6 +398,11 @@ export function GovernancePage() {
         <h2 className="text-sm font-semibold text-white">Governance Approval Audit Trail</h2>
         {isLoadingApprovals ? (
           <div className="skeleton h-20 rounded" />
+        ) : isErrorApprovals ? (
+          <div className="p-4 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="governance-approvals-error">
+            <span>Failed to load governance approval audit trail: {getApiErrorMessage(approvalsError, 'Audit history unavailable.')}</span>
+            <button type="button" onClick={() => refetchApprovals()} className="btn-secondary text-[11px] py-1 px-2.5">Retry</button>
+          </div>
         ) : !approvalsData?.approvals?.length ? (
           <p className="text-xs text-gray-500 py-4 text-center">No reviewer approval decisions recorded yet.</p>
         ) : (

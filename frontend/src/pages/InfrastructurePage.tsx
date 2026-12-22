@@ -26,7 +26,7 @@ import { useAuthStore } from '@/app/store'
 import type { CloudWatchMetricsResponse, AWSDiscoveryResult } from '@/types'
 import { DependencyGraphView } from '@/components/graph/DependencyGraphView'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
-import { cn, timeAgo, severityBadgeClass, formatDate, formatLocalDateTime } from '@/utils'
+import { cn, timeAgo, severityBadgeClass, formatDate, formatLocalDateTime, getApiErrorMessage } from '@/utils'
 import type { InfrastructureResource, InfrastructureSnapshot } from '@/types'
 
 function getSnapshotBadge(snap?: InfrastructureSnapshot) {
@@ -127,28 +127,55 @@ export function InfrastructurePage() {
     enabled: !!selectedSnapshotId,
   })
 
-  const { data: memoryHistory } = useQuery({
+  const {
+    data: memoryHistory,
+    isLoading: isLoadingMemory,
+    isError: isErrorMemory,
+    error: memoryError,
+    refetch: refetchMemory,
+  } = useQuery({
     queryKey: ['memory-history', memorySearch],
     queryFn: () => memoryApi.history(memorySearch || undefined),
     enabled: activeTab === 'memory',
+    retry: false,
   })
 
-  const { data: comparison } = useQuery({
+  const {
+    data: comparison,
+    isLoading: isLoadingComparison,
+    isError: isErrorComparison,
+    error: comparisonError,
+  } = useQuery({
     queryKey: ['memory-compare', baseChangeId, targetChangeId],
     queryFn: () => memoryApi.compare(baseChangeId, targetChangeId),
     enabled: activeTab === 'memory' && !!baseChangeId && !!targetChangeId && baseChangeId !== targetChangeId,
+    retry: false,
   })
 
-  const { data: auditData } = useQuery({
+  const {
+    data: auditData,
+    isLoading: isLoadingAudit,
+    isError: isErrorAudit,
+    error: auditError,
+    refetch: refetchAudit,
+  } = useQuery({
     queryKey: ['memory-audit-events'],
     queryFn: memoryApi.auditEvents,
     enabled: activeTab === 'audit',
+    retry: false,
   })
 
-  const { data: awsConnData, refetch: refetchAws } = useQuery({
+  const {
+    data: awsConnData,
+    isLoading: isLoadingAws,
+    isError: isErrorAws,
+    error: awsConnError,
+    refetch: refetchAws,
+  } = useQuery({
     queryKey: ['aws-connections'],
     queryFn: awsApi.connections,
     enabled: activeTab === 'aws',
+    retry: false,
   })
 
   const handleCreateAwsConn = async (e: React.FormEvent) => {
@@ -223,10 +250,15 @@ export function InfrastructurePage() {
   }
 
   const handleDeleteAws = async (connId: string) => {
+    setAwsError(null)
+    setAwsNotice(null)
     setAwsBusy(`delete-${connId}`)
     try {
       await awsApi.deleteConnection(connId)
+      setAwsNotice('AWS connection removed.')
       await refetchAws()
+    } catch (err: any) {
+      setAwsError(getApiErrorMessage(err, 'Failed to remove AWS connection.'))
     } finally {
       setAwsBusy(null)
     }
@@ -740,7 +772,14 @@ export function InfrastructurePage() {
           {/* Registered Connections */}
           <div className="atlas-card p-5 space-y-3">
             <h3 className="text-sm font-semibold text-white">Registered AWS Connections</h3>
-            {!awsConnData?.connections?.length ? (
+            {isLoadingAws ? (
+              <div className="skeleton h-20 rounded" />
+            ) : isErrorAws ? (
+              <div className="p-3 rounded bg-red-500/10 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="aws-connections-error">
+                <span>Failed to load AWS connections: {getApiErrorMessage(awsConnError, 'Unavailable')}</span>
+                <button type="button" onClick={() => refetchAws()} className="btn-secondary text-[11px] py-1 px-2.5">Retry</button>
+              </div>
+            ) : !awsConnData?.connections?.length ? (
               <p className="text-xs text-gray-500 py-4 text-center">No AWS connections registered yet. State: NOT CONNECTED.</p>
             ) : (
               <div className="space-y-3">
@@ -902,6 +941,14 @@ export function InfrastructurePage() {
               </select>
             </div>
 
+            {isLoadingComparison && (
+              <div className="skeleton h-16 rounded" />
+            )}
+            {isErrorComparison && (
+              <div className="p-3 rounded bg-red-500/10 border border-red-500/20 text-xs text-red-300" data-testid="memory-compare-error">
+                Failed to compare assessments: {getApiErrorMessage(comparisonError, 'Comparison failed.')}
+              </div>
+            )}
             {comparison && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4 rounded-lg bg-gray-950 border border-gray-800 text-xs">
                 <div>
@@ -941,7 +988,14 @@ export function InfrastructurePage() {
               </div>
             </div>
 
-            {!memoryHistory?.items?.length ? (
+            {isLoadingMemory ? (
+              <div className="skeleton h-24 rounded" />
+            ) : isErrorMemory ? (
+              <div className="p-3 rounded bg-red-500/10 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="memory-history-error">
+                <span>Failed to load change history: {getApiErrorMessage(memoryError, 'History unavailable.')}</span>
+                <button type="button" onClick={() => refetchMemory()} className="btn-secondary text-[11px] py-1 px-2.5">Retry</button>
+              </div>
+            ) : !memoryHistory?.items?.length ? (
               <p className="text-xs text-gray-500 py-6 text-center">No matching change history records.</p>
             ) : (
               <div className="divide-y divide-gray-800/60 text-xs">
@@ -977,7 +1031,14 @@ export function InfrastructurePage() {
       {activeTab === 'audit' && (
         <div className="atlas-card p-5 space-y-4">
           <h2 className="text-sm font-semibold text-white">Tenant Audit Event Log</h2>
-          {!auditData?.events?.length ? (
+          {isLoadingAudit ? (
+            <div className="skeleton h-24 rounded" />
+          ) : isErrorAudit ? (
+            <div className="p-3 rounded bg-red-500/10 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="audit-events-error">
+              <span>Failed to load audit events: {getApiErrorMessage(auditError, 'Audit trail unavailable.')}</span>
+              <button type="button" onClick={() => refetchAudit()} className="btn-secondary text-[11px] py-1 px-2.5">Retry</button>
+            </div>
+          ) : !auditData?.events?.length ? (
             <p className="text-xs text-gray-500 py-6 text-center">No audit events logged yet.</p>
           ) : (
             <div className="overflow-x-auto">

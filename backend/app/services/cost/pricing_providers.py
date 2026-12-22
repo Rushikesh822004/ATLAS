@@ -16,6 +16,19 @@ from typing import Any
 
 HOURS_PER_MONTH = 730.0
 
+
+def _client_with_timeout(aws_session: Any, service_name: str, region_name: str) -> Any:
+    """Create a Boto3 client with short bounded network timeouts, falling back cleanly for mocks."""
+    try:
+        from botocore.config import Config
+        return aws_session.client(
+            service_name,
+            region_name=region_name,
+            config=Config(connect_timeout=4, read_timeout=6, retries={"max_attempts": 1}),
+        )
+    except TypeError:
+        return aws_session.client(service_name, region_name=region_name)
+
 STATIC_MONTHLY_RATES_USD = {
     # EC2 instances (730 hrs/month US-East-1 reference)
     "t3.nano": 3.80,
@@ -135,7 +148,7 @@ class AWSPricingAPIProvider:
 
         try:
             # AWS Price List API endpoint lives in us-east-1
-            pricing = aws_session.client("pricing", region_name="us-east-1")
+            pricing = _client_with_timeout(aws_session, "pricing", "us-east-1")
             resp = pricing.get_products(
                 ServiceCode="AmazonEC2",
                 Filters=[
@@ -199,7 +212,7 @@ class AWSCostExplorerProvider:
                 "total_usd": None,
             }
         try:
-            ce = aws_session.client("ce", region_name="us-east-1")
+            ce = _client_with_timeout(aws_session, "ce", "us-east-1")
             resp = ce.get_cost_and_usage(
                 TimePeriod={"Start": start, "End": end},
                 Granularity="MONTHLY",

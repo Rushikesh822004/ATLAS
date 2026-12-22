@@ -19,7 +19,7 @@ import {
 import { useAuthStore } from '@/app/store'
 import { awsApi, healthApi, settingsApi, usersApi } from '@/services/api'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
-import { cn } from '@/utils'
+import { cn, getApiErrorMessage } from '@/utils'
 import type { User } from '@/types'
 
 export function SettingsPage() {
@@ -51,13 +51,21 @@ export function SettingsPage() {
     retry: false,
   })
 
-  const { data: awsConnData } = useQuery({
+  const {
+    data: awsConnData,
+    isError: isErrorAwsConn,
+  } = useQuery({
     queryKey: ['aws-connections-settings'],
     queryFn: awsApi.connections,
     retry: false,
   })
 
-  const { data: platformData, refetch: refetchPlatform } = useQuery({
+  const {
+    data: platformData,
+    isError: isErrorPlatform,
+    error: platformError,
+    refetch: refetchPlatform,
+  } = useQuery({
     queryKey: ['platform-settings'],
     queryFn: settingsApi.getPlatform,
     retry: false,
@@ -66,6 +74,8 @@ export function SettingsPage() {
   const {
     data: usersList,
     isLoading: isLoadingUsers,
+    isError: isErrorUsers,
+    error: usersError,
     refetch: refetchUsers,
   } = useQuery<User[]>({
     queryKey: ['admin-users'],
@@ -288,6 +298,11 @@ export function SettingsPage() {
           {/* Users Table */}
           {isLoadingUsers ? (
             <div className="skeleton h-20 rounded" />
+          ) : isErrorUsers ? (
+            <div className="p-3 rounded bg-red-500/10 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="settings-users-error">
+              <span>Failed to load users: {getApiErrorMessage(usersError, 'User list unavailable.')}</span>
+              <button type="button" onClick={() => refetchUsers()} className="btn-secondary text-[11px] py-1 px-2.5">Retry</button>
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -393,14 +408,23 @@ export function SettingsPage() {
             <span
               className={cn(
                 'text-[10px] font-mono px-2 py-0.5 rounded border',
-                awsConnData?.overall_status === 'CONNECTED'
+                isErrorAwsConn
+                  ? 'bg-red-500/10 text-red-300 border-red-500/20'
+                  : awsConnData?.overall_status === 'CONNECTED'
                   ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
                   : 'bg-gray-800 text-gray-400 border-gray-700'
               )}
             >
-              {awsConnData?.overall_status === 'CONNECTED' ? 'LIVE AWS' : 'NOT CONNECTED'}
+              {isErrorAwsConn ? 'STATUS UNAVAILABLE' : awsConnData?.overall_status === 'CONNECTED' ? 'LIVE AWS' : 'NOT CONNECTED'}
             </span>
           </div>
+
+          {isErrorPlatform && (
+            <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-300 text-xs flex items-center justify-between gap-2" data-testid="settings-platform-error">
+              <span>Failed to load saved platform settings: {getApiErrorMessage(platformError, 'Unavailable')}</span>
+              <button type="button" onClick={() => refetchPlatform()} className="btn-secondary text-[11px] py-1 px-2.5">Retry</button>
+            </div>
+          )}
 
           {savedNotice && (
             <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs flex items-center gap-2">

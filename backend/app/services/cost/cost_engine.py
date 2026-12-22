@@ -263,8 +263,14 @@ class CostIntelligenceEngine:
                 rate_a_base = AWS_MONTHLY_UNIT_RATES.get(effective_after) if effective_after else None
 
                 maz_b_raw, maz_a_raw = _extract_attr_before_after(r, "multi_az")
-                multi_az_before = bool(maz_b_raw if maz_b_raw is not None else (maz_a_raw or False))
-                multi_az_after = bool(maz_a_raw if maz_a_raw is not None else (maz_b_raw or False))
+                multi_az_uncertain = action in ("update", "replace") and maz_b_raw is None and maz_a_raw is True
+                if action == "no-op":
+                    multi_az_before = bool(maz_b_raw if maz_b_raw is not None else (maz_a_raw or False))
+                    multi_az_after = bool(maz_a_raw if maz_a_raw is not None else (maz_b_raw or False))
+                else:
+                    # Do not invent Multi-AZ as the prior configuration when before.multi_az was omitted
+                    multi_az_before = bool(maz_b_raw) if maz_b_raw is not None else False
+                    multi_az_after = bool(maz_a_raw if maz_a_raw is not None else (maz_b_raw or False))
 
                 if (action in ("create", "update", "replace") and rate_a_base is None) or (
                     action in ("delete", "update", "replace") and rate_b_base is None
@@ -290,7 +296,16 @@ class CostIntelligenceEngine:
                     elif action == "update":
                         cost_before = rate_before
                         cost_after = rate_after
-                        if effective_before != effective_after or multi_az_before != multi_az_after:
+                        if multi_az_uncertain:
+                            price_status = "ESTIMATED_UNCERTAIN"
+                            note = (
+                                f"DB Multi-AZ Enabled (previous multi_az omitted in plan; assumed Single-AZ default "
+                                f"${rate_before:.2f}/mo — uncertain delta): -> {effective_after} (Multi-AZ) (${rate_after:.2f}/mo)"
+                            )
+                            anomalies.append(
+                                f"Uncertain Cost Baseline: {addr} enables Multi-AZ while prior multi_az state was omitted; estimate assumes Single-AZ baseline."
+                            )
+                        elif effective_before != effective_after or multi_az_before != multi_az_after:
                             note = (
                                 f"DB Resize/HA: {effective_before}{' (Multi-AZ)' if multi_az_before else ''} (${rate_before:.2f}/mo) -> "
                                 f"{effective_after}{' (Multi-AZ)' if multi_az_after else ''} (${rate_after:.2f}/mo)"
@@ -300,7 +315,17 @@ class CostIntelligenceEngine:
                     elif action == "replace":
                         cost_before = rate_before
                         cost_after = rate_after
-                        note = f"DB Replacement: {effective_before} (${rate_before:.2f}/mo) -> {effective_after} (${rate_after:.2f}/mo)"
+                        if multi_az_uncertain:
+                            price_status = "ESTIMATED_UNCERTAIN"
+                            note = (
+                                f"DB Replacement Multi-AZ Enabled (previous multi_az omitted; assumed Single-AZ "
+                                f"${rate_before:.2f}/mo — uncertain): -> {effective_after} (Multi-AZ) (${rate_after:.2f}/mo)"
+                            )
+                            anomalies.append(
+                                f"Uncertain Cost Baseline: {addr} replacement enables Multi-AZ while prior multi_az state was omitted; estimate assumes Single-AZ baseline."
+                            )
+                        else:
+                            note = f"DB Replacement: {effective_before} (${rate_before:.2f}/mo) -> {effective_after} (${rate_after:.2f}/mo)"
                     elif action == "no-op":
                         cost_before = rate_before
                         cost_after = rate_after
@@ -447,7 +472,24 @@ class CostIntelligenceEngine:
             )
 
         effective_mode = "AWS PRICING API ESTIMATE" if live_api_hits > 0 else "STATIC CATALOG ESTIMATE"
-        region_note = "US-East-1 base catalog" if norm_region == "us-east-1" else f"{norm_region} ({mult:.2f}x regional reference multiplier)"
+        static_catalog_items = sum(
+            1 for it in items if it.rate_known and it.pricing_mode == self.static_provider.mode
+        )
+        if live_api_hits > 0 and static_catalog_items > 0:
+            pricing_label = "LIVE + STATIC ESTIMATE"
+            pricing_source = f"LIVE AWS Pricing API + STATIC ESTIMATE Fallback ({norm_region}, 730 hrs/mo)"
+        elif live_api_hits > 0:
+            pricing_label = "LIVE"
+            pricing_source = f"LIVE AWS Pricing API ({norm_region}, 730 hrs/mo)"
+        else:
+            pricing_label = "STATIC ESTIMATE"
+            region_note = (
+                "US-East-1 base catalog"
+                if norm_region == "us-east-1"
+                else f"{norm_region} ({mult:.2f}x regional reference multiplier)"
+            )
+            pricing_source = f"STATIC ESTIMATE — AWS Reference Estimates ({region_note}, 730 hrs/mo)"
+
         return CostAnalysisReport(
             total_monthly_before=round(total_before, 2),
             total_monthly_after=round(total_after, 2),
@@ -459,16 +501,14 @@ class CostIntelligenceEngine:
             region=norm_region,
             pricing_mode=effective_mode,
             retrieved_at=now_iso,
-            pricing_source=(
-                f"Live AWS Pricing Query API ({norm_region})"
-                if live_api_hits > 0
-                else f"AWS Reference Estimates — {region_note} (730 hrs/mo)"
-            ),
+            pricing_source=pricing_source,
             metadata={
                 "baseline_catalog_date": "2024-11-15",
                 "is_current_live_billing": False,
                 "pricing_mode": effective_mode,
+                "pricing_label": pricing_label,
                 "live_api_items": live_api_hits,
+                "static_catalog_items": static_catalog_items,
                 "hours_per_month": 730,
                 "region": norm_region,
                 "regional_multiplier": mult,

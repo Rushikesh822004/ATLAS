@@ -5,6 +5,7 @@ distinct dual-reviewer enforcement for High/Critical risk, and audit trail.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -126,10 +127,10 @@ async def record_approval_decision(
             ApprovalRecord.reviewer_id == current_user.id,
         )
     )
-    if existing:
+    if existing and existing.decision != ApprovalDecision.CONDITIONAL:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="You have already recorded a decision on this passport. Dual approval requires a second distinct reviewer.",
+            detail="You have already recorded a final decision on this passport. Dual approval requires a second distinct reviewer.",
         )
 
     change_res = await db.execute(
@@ -141,7 +142,17 @@ async def record_approval_decision(
         )
     )
     change = change_res.scalar_one_or_none()
-    if change and change.created_by_id == current_user.id and current_user.role != UserRole.ADMIN:
+    if (
+        not change
+        or change.assessment is None
+        or change.status in (ChangeStatus.PENDING, ChangeStatus.ANALYZING, ChangeStatus.FAILED)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot record governance approval: associated change request has not completed consequence analysis.",
+        )
+
+    if change.created_by_id == current_user.id and current_user.role != UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Separation of duties: reviewers cannot approve their own changes.",
@@ -152,13 +163,20 @@ async def record_approval_decision(
     risk_level = change.assessment.risk_level.value if change and change.assessment else "info"
     required_approvals = engine.required_approvals_for(risk_score, risk_level)
 
-    approval = ApprovalRecord(
-        passport_id=passport.id,
-        reviewer_id=current_user.id,
-        decision=submission.decision,
-        comments=submission.comments,
-    )
-    db.add(approval)
+    prev_decision = existing.decision.value if existing else None
+    if existing:
+        existing.decision = submission.decision
+        existing.comments = submission.comments
+        existing.decided_at = datetime.now(UTC)
+        approval = existing
+    else:
+        approval = ApprovalRecord(
+            passport_id=passport.id,
+            reviewer_id=current_user.id,
+            decision=submission.decision,
+            comments=submission.comments,
+        )
+        db.add(approval)
     await db.flush()
 
     prev_status = passport.status.value
@@ -176,6 +194,8 @@ async def record_approval_decision(
         passport.status = PassportStatus.REJECTED
         if change:
             change.status = ChangeStatus.REJECTED
+    elif submission.decision == ApprovalDecision.CONDITIONAL:
+        passport.status = PassportStatus.ISSUED
     elif submission.decision == ApprovalDecision.APPROVED:
         distinct_approvals = await db.scalar(
             select(func.count(distinct(ApprovalRecord.reviewer_id))).where(
@@ -196,7 +216,10 @@ async def record_approval_decision(
         action=f"governance_{submission.decision.value}",
         resource_type="consequence_passport",
         resource_id=str(passport.id),
-        before_state={"passport_status": prev_status},
+        before_state={
+            "passport_status": prev_status,
+            **({"previous_decision": prev_decision} if prev_decision else {}),
+        },
         after_state={
             "passport_status": passport.status.value,
             "decision": submission.decision.value,

@@ -4,6 +4,7 @@ Supports STS AssumeRole with External ID, never accepts or stores permanent secr
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -13,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.auth import get_current_user, require_role
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.models import AWSConnection, InfrastructureResource, InfrastructureSnapshot, User
 from app.services.audit import record_audit_event
@@ -34,6 +36,17 @@ class AWSConnectionCreate(BaseModel):
     external_id: str | None = Field(default=None, max_length=255)
 
 
+def _ensure_ambient_iam_allowed(connection_mode: str) -> None:
+    if connection_mode == "ambient_iam" and not get_settings().ATLAS_ALLOW_AMBIENT_IAM:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Ambient IAM credential mode is disabled by server policy "
+                "(ATLAS_ALLOW_AMBIENT_IAM=false). Configure sts_assume_role instead."
+            ),
+        )
+
+
 def _serialize_conn(conn: AWSConnection) -> dict:
     return {
         "id": str(conn.id),
@@ -49,6 +62,38 @@ def _serialize_conn(conn: AWSConnection) -> dict:
         "service_permissions": conn.service_permissions or {},
         "created_at": conn.created_at.isoformat(),
     }
+
+
+async def match_tenant_aws_snapshot(
+    db: AsyncSession,
+    *,
+    tenant_id: str,
+    account_id: str | None,
+    region: str,
+) -> InfrastructureSnapshot | None:
+    """
+    Match the latest live AWS snapshot strictly by (tenant_id, account_id, region).
+    Never falls back to seeded demo snapshots or snapshots from another account/region.
+    """
+    snap_res = await db.execute(
+        select(InfrastructureSnapshot)
+        .where(InfrastructureSnapshot.tenant_id == tenant_id)
+        .order_by(InfrastructureSnapshot.captured_at.desc())
+        .limit(50)
+    )
+    for snap in snap_res.scalars().all():
+        rdata = snap.resource_data if isinstance(snap.resource_data, dict) else {}
+        is_live = rdata.get("source") == "aws_live_discovery" or str(snap.version or "").startswith("aws-")
+        if not is_live:
+            continue
+        snap_account = rdata.get("account_id")
+        snap_region = rdata.get("region")
+        if account_id and snap_account != account_id:
+            continue
+        if region and snap_region != region:
+            continue
+        return snap
+    return None
 
 
 @router.get("/connections", summary="List Tenant AWS Connections")
@@ -79,6 +124,7 @@ async def create_aws_connection(
 ):
     if payload.connection_mode not in ("sts_assume_role", "ambient_iam"):
         raise HTTPException(status_code=400, detail="connection_mode must be 'sts_assume_role' or 'ambient_iam'.")
+    _ensure_ambient_iam_allowed(payload.connection_mode)
 
     cleaned_arn = None
     if payload.connection_mode == "sts_assume_role":
@@ -129,9 +175,11 @@ async def validate_aws_connection(
     conn = res.scalar_one_or_none()
     if not conn:
         raise HTTPException(status_code=404, detail="AWS connection not found")
+    _ensure_ambient_iam_allowed(conn.connection_mode)
 
     factory = AWSClientFactory()
-    check = factory.create_and_validate_session(
+    check = await asyncio.to_thread(
+        factory.create_and_validate_session,
         region=conn.region,
         connection_mode=conn.connection_mode,
         role_arn=conn.role_arn,
@@ -178,9 +226,11 @@ async def discover_from_aws_connection(
     conn = res.scalar_one_or_none()
     if not conn:
         raise HTTPException(status_code=404, detail="AWS connection not found")
+    _ensure_ambient_iam_allowed(conn.connection_mode)
 
     factory = AWSClientFactory()
-    check = factory.create_and_validate_session(
+    check = await asyncio.to_thread(
+        factory.create_and_validate_session,
         region=conn.region,
         connection_mode=conn.connection_mode,
         role_arn=conn.role_arn,
@@ -198,7 +248,8 @@ async def discover_from_aws_connection(
     conn.last_error = None
 
     collector = AWSDiscoveryService(client_factory=factory)
-    outcome = collector.collect_into_memory(
+    outcome = await asyncio.to_thread(
+        collector.collect_into_memory,
         aws_session=check.session,
         account_id=check.account_id or "unknown",
         region=conn.region,
@@ -272,15 +323,23 @@ async def get_connection_cloudwatch_metrics(
     conn = res.scalar_one_or_none()
     if not conn:
         raise HTTPException(status_code=404, detail="AWS connection not found")
+    _ensure_ambient_iam_allowed(conn.connection_mode)
 
-    # Fetch latest tenant snapshot resources to query metrics cleanly
-    snap_res = await db.execute(
-        select(InfrastructureSnapshot)
-        .where(InfrastructureSnapshot.tenant_id == tenant_id)
-        .order_by(InfrastructureSnapshot.captured_at.desc())
-        .limit(1)
+    factory = AWSClientFactory()
+    check = await asyncio.to_thread(
+        factory.create_and_validate_session,
+        region=conn.region,
+        connection_mode=conn.connection_mode,
+        role_arn=conn.role_arn,
+        external_id=conn.external_id,
     )
-    snap = snap_res.scalar_one_or_none()
+    target_account = check.account_id or conn.account_id
+    snap = await match_tenant_aws_snapshot(
+        db,
+        tenant_id=tenant_id,
+        account_id=target_account,
+        region=conn.region,
+    )
     resources = []
     if snap:
         r_res = await db.execute(
@@ -291,20 +350,32 @@ async def get_connection_cloudwatch_metrics(
             for r in r_res.scalars().all()
         ]
 
-    factory = AWSClientFactory()
-    check = factory.create_and_validate_session(
-        region=conn.region,
-        connection_mode=conn.connection_mode,
-        role_arn=conn.role_arn,
-        external_id=conn.external_id,
-    )
     provider = CloudWatchMetricsProvider()
-    return provider.collect_for_resources(
+    if snap is None and check.connected:
+        return {
+            "measurement_type": "UNAVAILABLE METRICS",
+            "region": conn.region,
+            "account_id": target_account,
+            "snapshot_id": None,
+            "reason": (
+                f"No live AWS snapshot matched for tenant '{tenant_id}', "
+                f"account '{target_account or 'unknown'}', and region '{conn.region}'. Run AWS Discovery first."
+            ),
+            "metrics": [],
+            "collected_at": datetime.now(UTC).isoformat(),
+        }
+
+    result = await asyncio.to_thread(
+        provider.collect_for_resources,
         aws_session=check.session if check.connected else None,
         region=conn.region,
         resources=resources,
         lookback_minutes=max(5, min(lookback_minutes, 1440)),
     )
+    result["snapshot_id"] = str(snap.id) if snap else None
+    result["snapshot_name"] = snap.name if snap else None
+    result["account_id"] = target_account
+    return result
 
 
 @router.delete("/connections/{conn_id}", summary="Delete AWS Connection")

@@ -53,6 +53,7 @@ class RecoveryProofEngine:
         experiment: Any,
         objective: Any | None = None,
         telemetry: dict[str, Any] | None = None,
+        cloudwatch_telemetry: dict[str, Any] | None = None,
     ) -> RecoveryEvaluationResult:
         data = telemetry or getattr(experiment, "observed_behavior", {}) or {}
 
@@ -145,6 +146,11 @@ class RecoveryProofEngine:
             "explanations": METRIC_EXPLANATIONS,
             "evaluated_at": datetime.now(UTC).isoformat(),
         }
+        if cloudwatch_telemetry is not None:
+            raw_metrics["cloudwatch_telemetry"] = self.evaluate_cloudwatch_recovery(
+                cloudwatch_telemetry,
+                objective=objective,
+            )
 
         return RecoveryEvaluationResult(
             mttd_seconds=mttd,
@@ -177,3 +183,69 @@ class RecoveryProofEngine:
             raw_metrics=evaluation.raw_metrics,
             recorded_at=datetime.now(UTC),
         )
+
+    def evaluate_cloudwatch_recovery(
+        self,
+        cw_telemetry: dict[str, Any] | None,
+        objective: Any | None = None,
+    ) -> dict[str, Any]:
+        """
+        Evaluate real CloudWatch telemetry for Recovery Proof without fabricating MTTD/MTTR.
+        Preserves explicit UNAVAILABLE METRICS status when live datapoints are missing.
+        """
+        now_iso = datetime.now(UTC).isoformat()
+        payload = cw_telemetry or {}
+        if payload.get("measurement_type") != "LIVE METRICS" or not payload.get("metrics"):
+            return {
+                "telemetry_status": "UNAVAILABLE METRICS",
+                "measurement_mode": "UNAVAILABLE METRICS",
+                "is_live_monitoring": False,
+                "is_simulated": False,
+                "objective_met": None,
+                "reason": payload.get("reason") or "CloudWatch telemetry unavailable.",
+                "metrics": [],
+                "breaches": [],
+                "summary": f"[UNAVAILABLE METRICS] {payload.get('reason') or 'No live CloudWatch telemetry available.'}",
+                "evaluated_at": now_iso,
+            }
+
+        metrics = payload.get("metrics") or []
+        breaches: list[str] = []
+        for m in metrics:
+            mname = str(m.get("metric_name", ""))
+            avg_val = float(m.get("average", 0.0) or 0.0)
+            max_val = float(m.get("maximum", 0.0) or 0.0)
+            rid = str(m.get("resource_id", "resource"))
+            if mname == "CPUUtilization" and max_val >= 95.0:
+                breaches.append(f"High EC2 CPU saturation observed on {rid}: max {max_val:.1f}%")
+            elif mname == "ReadLatency" and avg_val > 0.2:
+                breaches.append(f"Elevated RDS read latency on {rid}: avg {avg_val:.3f}s")
+
+        objective_met = len(breaches) == 0
+        if objective:
+            service_name = getattr(objective, "service_name", "service")
+            scope_note = f"Evaluated against SLO '{service_name}'"
+        else:
+            scope_note = "Evaluated against operational saturation thresholds (point-in-time health)"
+
+        return {
+            "telemetry_status": "LIVE METRICS",
+            "measurement_mode": "LIVE_CLOUDWATCH",
+            "is_live_monitoring": True,
+            "is_simulated": False,
+            "objective_met": objective_met,
+            "breaches": breaches,
+            "metrics": metrics,
+            "region": payload.get("region"),
+            "snapshot_id": payload.get("snapshot_id"),
+            "account_id": payload.get("account_id"),
+            "summary": (
+                f"[LIVE METRICS] Observed {len(metrics)} live CloudWatch datapoint(s). {scope_note}; "
+                + ("no saturation breaches detected." if objective_met else "; ".join(breaches))
+            ),
+            "disclosure": (
+                "Live CloudWatch telemetry reflects point-in-time operational health; "
+                "it does not fabricate synthetic outage MTTD/MTTR unless paired with an active failure window."
+            ),
+            "evaluated_at": now_iso,
+        }
