@@ -22,11 +22,44 @@ import {
   CheckCircle2,
 } from 'lucide-react'
 import { awsApi, infrastructureApi, memoryApi } from '@/services/api'
+import { useAuthStore } from '@/app/store'
 import type { CloudWatchMetricsResponse, AWSDiscoveryResult } from '@/types'
 import { DependencyGraphView } from '@/components/graph/DependencyGraphView'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
-import { cn, timeAgo, severityBadgeClass, formatDate } from '@/utils'
-import type { InfrastructureResource } from '@/types'
+import { cn, timeAgo, severityBadgeClass, formatDate, formatLocalDateTime } from '@/utils'
+import type { InfrastructureResource, InfrastructureSnapshot } from '@/types'
+
+function getSnapshotBadge(snap?: InfrastructureSnapshot) {
+  if (!snap) {
+    return {
+      label: 'SNAPSHOT',
+      cls: 'bg-gray-800 text-gray-300 border-gray-700',
+    }
+  }
+  const isLive = snap.source_type === 'aws_live_discovery' || snap.version?.startsWith('aws-')
+  if (!isLive) {
+    return {
+      label: 'SEEDED DEMO',
+      cls: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
+    }
+  }
+  if (snap.discovery_status === 'partial') {
+    return {
+      label: 'LIVE AWS · PARTIAL',
+      cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    }
+  }
+  if (snap.discovery_status === 'error') {
+    return {
+      label: 'LIVE AWS · ERROR',
+      cls: 'bg-red-500/15 text-red-300 border-red-500/30',
+    }
+  }
+  return {
+    label: 'LIVE AWS · COMPLETE',
+    cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  }
+}
 
 const RESOURCE_ICONS: Record<string, any> = {
   aws_instance: Server,
@@ -38,6 +71,8 @@ const RESOURCE_ICONS: Record<string, any> = {
 
 export function InfrastructurePage() {
   const navigate = useNavigate()
+  const { user } = useAuthStore()
+  const isAdmin = user?.role === 'admin'
   const [activeTab, setActiveTab] = useState<'snapshots' | 'aws' | 'memory' | 'audit'>('snapshots')
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<string | null>(null)
   const [memorySearch, setMemorySearch] = useState('')
@@ -141,6 +176,7 @@ export function InfrastructurePage() {
   const handleValidateAws = async (connId: string) => {
     setAwsError(null)
     setAwsNotice(null)
+    setDiscoveryResult(null)
     setAwsBusy(`validate-${connId}`)
     try {
       const res = await awsApi.validateConnection(connId)
@@ -217,19 +253,38 @@ export function InfrastructurePage() {
               <ArrowLeft className="w-3.5 h-3.5" /> Back to Snapshots
             </button>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-bold text-white">
                   {selectedSnapshot?.name || 'Snapshot Details'}
                 </h1>
+                {selectedSnapshot && (
+                  <span
+                    className={cn(
+                      'text-[10px] font-mono px-2 py-0.5 rounded border font-semibold',
+                      getSnapshotBadge(selectedSnapshot).cls
+                    )}
+                    data-testid="snapshot-detail-source-badge"
+                  >
+                    {getSnapshotBadge(selectedSnapshot).label}
+                  </span>
+                )}
                 {selectedSnapshot?.version && (
                   <span className="text-xs bg-gray-800 text-gray-300 px-2 py-0.5 rounded font-mono">
                     v{selectedSnapshot.version}
                   </span>
                 )}
               </div>
-              <p className="text-xs text-gray-400 mt-0.5 flex items-center gap-2">
+              <p className="text-xs text-gray-400 mt-1 flex flex-wrap items-center gap-2">
                 <Clock className="w-3 h-3 text-gray-500" />
-                <span>Captured {selectedSnapshot ? timeAgo(selectedSnapshot.captured_at) : ''}</span>
+                <span>
+                  Captured {selectedSnapshot ? `${formatLocalDateTime(selectedSnapshot.captured_at)} (${timeAgo(selectedSnapshot.captured_at)})` : ''}
+                </span>
+                {selectedSnapshot?.account_id && (
+                  <span className="text-gray-300 font-mono">· Account {selectedSnapshot.account_id}</span>
+                )}
+                {selectedSnapshot?.region && (
+                  <span className="text-indigo-300 font-mono">· {selectedSnapshot.region}</span>
+                )}
                 {selectedSnapshot?.checksum && (
                   <span className="text-gray-500 font-mono">
                     (SHA: {selectedSnapshot.checksum.substring(0, 16)}...)
@@ -279,16 +334,27 @@ export function InfrastructurePage() {
         ) : (
           <>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-3.5 rounded-lg bg-purple-950/20 border border-purple-800/40 text-xs space-y-1">
-                <div className="flex items-center gap-1.5 text-purple-300 font-medium">
-                  <Network className="w-3.5 h-3.5 text-purple-400" />
-                  <span>Inferred Architectural Relationships</span>
+              {(topology?.inferred_relationships_count ?? 0) > 0 ? (
+                <div className="p-3.5 rounded-lg bg-purple-950/20 border border-purple-800/40 text-xs space-y-1">
+                  <div className="flex items-center gap-1.5 text-purple-300 font-medium">
+                    <Network className="w-3.5 h-3.5 text-purple-400" />
+                    <span>Inferred Architectural Relationships</span>
+                  </div>
+                  <p className="text-gray-400 text-[11px] leading-relaxed">
+                    Solid arrows ({topology?.explicit_relationships_count ?? 0}) come from explicit resource references; dashed purple arrows ({topology?.inferred_relationships_count ?? 0}) are inferred from AWS patterns where explicit IDs were absent.
+                  </p>
                 </div>
-                <p className="text-gray-400 text-[11px] leading-relaxed">
-                  Dependency edges (dashed purple arrows) are inferred from AWS patterns where explicit ID references are absent.
-                  {topology?.inferred_relationships_count ? ` (${topology.inferred_relationships_count} inferred relationships)` : ''}
-                </p>
-              </div>
+              ) : (
+                <div className="p-3.5 rounded-lg bg-emerald-950/20 border border-emerald-800/40 text-xs space-y-1" data-testid="explicit-only-banner">
+                  <div className="flex items-center gap-1.5 text-emerald-300 font-medium">
+                    <Network className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Explicit AWS References Verified (0 Inferred)</span>
+                  </div>
+                  <p className="text-gray-400 text-[11px] leading-relaxed">
+                    All {topology?.explicit_relationships_count ?? topology?.edges.length ?? 0} edge(s) are confirmed explicit AWS references; zero relationships were inferred or fabricated.
+                  </p>
+                </div>
+              )}
 
               <div className="p-3.5 rounded-lg bg-amber-950/20 border border-amber-800/40 text-xs space-y-1">
                 <div className="flex items-center gap-1.5 text-amber-300 font-medium">
@@ -299,7 +365,7 @@ export function InfrastructurePage() {
                   {spofNames.length > 0 ? (
                     <>
                       <span className="font-mono text-amber-200">{spofNames.join(', ')}</span>{' '}
-                      flagged as structural graph articulation point(s) (not a confirmed production SPOF; reflects captured snapshot hierarchy rather than live outage telemetry).
+                      flagged as structural graph articulation point(s) (not a confirmed production SPOF; {topology?.spof_note || 'reflects captured snapshot hierarchy rather than live outage telemetry'}).
                     </>
                   ) : (
                     'No structural graph articulation points detected in this snapshot.'
@@ -309,14 +375,14 @@ export function InfrastructurePage() {
             </div>
 
             <div className="atlas-card p-5 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-gray-200 flex items-center gap-2">
                     <Layers className="w-4 h-4 text-indigo-400" />
                     Resource Dependency Topology
                   </h2>
                   <p className="text-xs text-gray-500">
-                    Interactive dependency graph ({topology?.nodes.length || 0} nodes, {topology?.edges.length || 0} edges)
+                    Interactive dependency graph ({topology?.nodes.length || 0} nodes, {topology?.edges.length || 0} edges · {topology?.connected_components ?? 0} connected component(s) · {topology?.metrics?.is_dag ? 'DAG' : 'Cyclic'})
                   </p>
                 </div>
               </div>
@@ -485,35 +551,67 @@ export function InfrastructurePage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {snapshots.map((snapshot) => (
-                <div
-                  key={snapshot.id}
-                  onClick={() => setSelectedSnapshotId(snapshot.id)}
-                  className="atlas-card-hover p-5 cursor-pointer transition-all hover:border-indigo-500/50 group"
-                  data-testid={`snapshot-card-${snapshot.id}`}
-                  role="button"
-                  tabIndex={0}
-                >
-                  <div className="flex items-start justify-between mb-3">
+              {snapshots.map((snapshot) => {
+                const badge = getSnapshotBadge(snapshot)
+                return (
+                  <div
+                    key={snapshot.id}
+                    onClick={() => setSelectedSnapshotId(snapshot.id)}
+                    className="atlas-card-hover p-5 cursor-pointer transition-all hover:border-indigo-500/50 group flex flex-col justify-between"
+                    data-testid={`snapshot-card-${snapshot.id}`}
+                    role="button"
+                    tabIndex={0}
+                  >
                     <div>
-                      <h3 className="text-sm font-semibold text-gray-200 group-hover:text-indigo-300 transition-colors">
-                        {snapshot.name}
-                      </h3>
-                      <p className="text-xs text-gray-500 mt-0.5">v{snapshot.version}</p>
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span
+                          className={cn('text-[10px] font-mono px-2 py-0.5 rounded border font-semibold', badge.cls)}
+                          data-testid={`snapshot-source-badge-${snapshot.id}`}
+                        >
+                          {badge.label}
+                        </span>
+                        <span className="text-xs text-gray-300 font-mono bg-gray-900 border border-gray-800 px-2 py-0.5 rounded">
+                          {snapshot.resource_count} resources
+                        </span>
+                      </div>
+
+                      <div className="mb-2">
+                        <h3 className="text-sm font-semibold text-gray-200 group-hover:text-indigo-300 transition-colors">
+                          {snapshot.name}
+                        </h3>
+                        <p className="text-[11px] text-gray-500 font-mono mt-0.5">v{snapshot.version}</p>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5 text-[11px] bg-gray-950/70 border border-gray-800/80 rounded p-2 mb-2">
+                        <div>
+                          <span className="text-gray-500 block text-[10px]">Account</span>
+                          <span className="font-mono text-gray-200">{snapshot.account_id || 'Demo Baseline'}</span>
+                        </div>
+                        <div>
+                          <span className="text-gray-500 block text-[10px]">Region</span>
+                          <span className="font-mono text-indigo-300">{snapshot.region || 'global'}</span>
+                        </div>
+                        <div className="col-span-2">
+                          <span className="text-gray-500 text-[10px]">Status: </span>
+                          <span className="font-mono uppercase text-gray-200 text-[10px]">
+                            {snapshot.discovery_status || 'unknown'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-gray-400">
+                        Captured {formatLocalDateTime(snapshot.captured_at)} ({timeAgo(snapshot.captured_at)})
+                      </p>
+                      <p className="text-[10px] text-gray-600 font-mono mt-1 truncate">
+                        SHA: {snapshot.checksum.substring(0, 16)}...
+                      </p>
                     </div>
-                    <span className="text-xs text-gray-400 font-mono bg-gray-900 border border-gray-800 px-2 py-0.5 rounded">
-                      {snapshot.resource_count} resources
-                    </span>
+                    <div className="mt-3 pt-2.5 border-t border-gray-800/80 flex items-center justify-between text-[11px] text-indigo-400">
+                      <span>View Resources &amp; Topology →</span>
+                    </div>
                   </div>
-                  <p className="text-xs text-gray-500">Captured {timeAgo(snapshot.captured_at)}</p>
-                  <p className="text-[10px] text-gray-600 font-mono mt-1 truncate">
-                    SHA: {snapshot.checksum.substring(0, 16)}...
-                  </p>
-                  <div className="mt-3 pt-2.5 border-t border-gray-800/80 flex items-center justify-between text-[11px] text-indigo-400">
-                    <span>View Resources &amp; Topology →</span>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </>
@@ -546,9 +644,24 @@ export function InfrastructurePage() {
             </div>
 
             {awsNotice && (
-              <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-300 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-                {awsNotice}
+              <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                  {awsNotice}
+                </span>
+                {discoveryResult?.snapshot_id && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSnapshotId(discoveryResult.snapshot_id)
+                      setActiveTab('snapshots')
+                    }}
+                    className="btn-primary text-xs py-1 px-3"
+                    data-testid="btn-open-new-snapshot-topology"
+                  >
+                    Open New Snapshot Topology →
+                  </button>
+                )}
               </div>
             )}
             {awsError && (
@@ -558,64 +671,70 @@ export function InfrastructurePage() {
               </div>
             )}
 
-            <form onSubmit={handleCreateAwsConn} className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="block text-gray-400 mb-1">Connection Name</label>
-                <input
-                  value={awsName}
-                  onChange={(e) => setAwsName(e.target.value)}
-                  className="input text-xs"
-                  required
-                  data-testid="input-aws-name"
-                />
+            {isAdmin ? (
+              <form onSubmit={handleCreateAwsConn} className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block text-gray-400 mb-1">Connection Name</label>
+                  <input
+                    value={awsName}
+                    onChange={(e) => setAwsName(e.target.value)}
+                    className="input text-xs"
+                    required
+                    data-testid="input-aws-name"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">AWS Region</label>
+                  <select value={awsRegion} onChange={(e) => setAwsRegion(e.target.value)} className="input text-xs" data-testid="select-aws-region">
+                    <option value="us-east-1">us-east-1 (N. Virginia)</option>
+                    <option value="us-west-2">us-west-2 (Oregon)</option>
+                    <option value="eu-west-1">eu-west-1 (Ireland)</option>
+                    <option value="eu-central-1">eu-central-1 (Frankfurt)</option>
+                    <option value="ap-south-1">ap-south-1 (Mumbai)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">Authentication Mode</label>
+                  <select value={awsMode} onChange={(e) => setAwsMode(e.target.value as any)} className="input text-xs">
+                    <option value="sts_assume_role">IAM Role Assumption (STS AssumeRole - Recommended)</option>
+                    <option value="ambient_iam">Backend Host Ambient IAM Role</option>
+                  </select>
+                </div>
+                {awsMode === 'sts_assume_role' && (
+                  <>
+                    <div>
+                      <label className="block text-gray-400 mb-1">IAM Read-Only Role ARN</label>
+                      <input
+                        value={awsRoleArn}
+                        onChange={(e) => setAwsRoleArn(e.target.value)}
+                        placeholder="arn:aws:iam::123456789012:role/ATLASReadOnlyAuditRole"
+                        className="input text-xs font-mono"
+                        required
+                        data-testid="input-aws-role-arn"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-gray-400 mb-1">External ID (Optional)</label>
+                      <input
+                        value={awsExternalId}
+                        onChange={(e) => setAwsExternalId(e.target.value)}
+                        placeholder="atlas-external-id-..."
+                        className="input text-xs font-mono"
+                      />
+                    </div>
+                  </>
+                )}
+                <div className="md:col-span-2 flex justify-end">
+                  <button type="submit" disabled={awsBusy === 'create'} className="btn-primary text-xs" data-testid="btn-register-aws">
+                    {awsBusy === 'create' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Register Read-Only Connection'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="p-3 rounded-lg bg-amber-950/30 border border-amber-800/40 text-xs text-amber-200" data-testid="aws-admin-only-notice">
+                Read-Only AWS Status ({(user?.role || 'viewer').toUpperCase()}): Adding, validating, discovering, or deleting AWS STS connections is restricted to <strong>Admin</strong> users.
               </div>
-              <div>
-                <label className="block text-gray-400 mb-1">AWS Region</label>
-                <select value={awsRegion} onChange={(e) => setAwsRegion(e.target.value)} className="input text-xs" data-testid="select-aws-region">
-                  <option value="us-east-1">us-east-1 (N. Virginia)</option>
-                  <option value="us-west-2">us-west-2 (Oregon)</option>
-                  <option value="eu-west-1">eu-west-1 (Ireland)</option>
-                  <option value="eu-central-1">eu-central-1 (Frankfurt)</option>
-                  <option value="ap-south-1">ap-south-1 (Mumbai)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-gray-400 mb-1">Authentication Mode</label>
-                <select value={awsMode} onChange={(e) => setAwsMode(e.target.value as any)} className="input text-xs">
-                  <option value="sts_assume_role">IAM Role Assumption (STS AssumeRole - Recommended)</option>
-                  <option value="ambient_iam">Backend Host Ambient IAM Role</option>
-                </select>
-              </div>
-              {awsMode === 'sts_assume_role' && (
-                <>
-                  <div>
-                    <label className="block text-gray-400 mb-1">IAM Read-Only Role ARN</label>
-                    <input
-                      value={awsRoleArn}
-                      onChange={(e) => setAwsRoleArn(e.target.value)}
-                      placeholder="arn:aws:iam::123456789012:role/ATLASReadOnlyAuditRole"
-                      className="input text-xs font-mono"
-                      required
-                      data-testid="input-aws-role-arn"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-gray-400 mb-1">External ID (Optional)</label>
-                    <input
-                      value={awsExternalId}
-                      onChange={(e) => setAwsExternalId(e.target.value)}
-                      placeholder="atlas-external-id-..."
-                      className="input text-xs font-mono"
-                    />
-                  </div>
-                </>
-              )}
-              <div className="md:col-span-2 flex justify-end">
-                <button type="submit" disabled={awsBusy === 'create'} className="btn-primary text-xs" data-testid="btn-register-aws">
-                  {awsBusy === 'create' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Register Read-Only Connection'}
-                </button>
-              </div>
-            </form>
+            )}
           </div>
 
           {/* Registered Connections */}
@@ -643,23 +762,27 @@ export function InfrastructurePage() {
                     {c.role_arn && <p className="font-mono text-[11px] text-gray-400 truncate">{c.role_arn}</p>}
                     {c.last_error && <p className="text-[11px] text-red-400">{c.last_error}</p>}
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => handleValidateAws(c.id)}
-                        disabled={awsBusy === `validate-${c.id}`}
-                        className="btn-secondary text-xs py-1 px-2.5"
-                        data-testid={`btn-validate-aws-${c.id}`}
-                      >
-                        Validate Connection
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDiscoverAws(c.id)}
-                        disabled={awsBusy === `discover-${c.id}`}
-                        className="btn-primary text-xs py-1 px-2.5"
-                      >
-                        Discover Live Resources
-                      </button>
+                      {isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleValidateAws(c.id)}
+                            disabled={awsBusy === `validate-${c.id}`}
+                            className="btn-secondary text-xs py-1 px-2.5"
+                            data-testid={`btn-validate-aws-${c.id}`}
+                          >
+                            Validate Connection
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDiscoverAws(c.id)}
+                            disabled={awsBusy === `discover-${c.id}`}
+                            className="btn-primary text-xs py-1 px-2.5"
+                          >
+                            Discover Live Resources
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleMetricsAws(c.id)}
@@ -670,13 +793,15 @@ export function InfrastructurePage() {
                         <Activity className="w-3 h-3 text-emerald-400" />
                         CloudWatch Metrics
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteAws(c.id)}
-                        className="text-red-400 hover:text-red-300 text-xs py-1 px-2 ml-auto flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> Remove
-                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAws(c.id)}
+                          className="text-red-400 hover:text-red-300 text-xs py-1 px-2 ml-auto flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Remove
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -685,8 +810,23 @@ export function InfrastructurePage() {
           </div>
 
           {discoveryResult && (
-            <div className="atlas-card p-5 space-y-2 text-xs">
-              <h3 className="text-sm font-semibold text-white">Discovery Permission Report ({discoveryResult.status.toUpperCase()})</h3>
+            <div className="atlas-card p-5 space-y-3 text-xs" data-testid="aws-discovery-report">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">
+                  Discovery Permission Report ({discoveryResult.status.toUpperCase()} · {discoveryResult.resources_discovered} resources)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSnapshotId(discoveryResult.snapshot_id)
+                    setActiveTab('snapshots')
+                  }}
+                  className="btn-primary text-xs py-1 px-3"
+                  data-testid="btn-open-discovered-topology"
+                >
+                  Open New Snapshot Topology →
+                </button>
+              </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {Object.entries(discoveryResult.service_permissions).map(([svc, info]) => (
                   <div key={svc} className="p-2.5 rounded bg-gray-950 border border-gray-800">

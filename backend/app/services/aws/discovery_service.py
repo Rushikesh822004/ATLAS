@@ -26,6 +26,44 @@ from app.services.aws.client_factory import retry_on_throttle
 logger = get_logger(__name__)
 
 
+def _extract_explicit_ref_pairs(
+    cfg: Any,
+    *,
+    by_lookup: dict[str, Any],
+    self_keys: set[str],
+    prefix_key: str = "",
+) -> list[tuple[Any, str]]:
+    """
+    Recursively extract explicit AWS target resource matches from scalar, list,
+    and nested dict configuration fields without fabricating links.
+    """
+    found: list[tuple[Any, str]] = []
+    if isinstance(cfg, dict):
+        for k, v in cfg.items():
+            # Skip self-identifying keys and non-relational metadata
+            if not prefix_key and k in ("id", "arn", "role_name", "bucket", "dns_name", "cidr_block", "tags"):
+                continue
+            field_name = k if not prefix_key else prefix_key
+            found.extend(_extract_explicit_ref_pairs(v, by_lookup=by_lookup, self_keys=self_keys, prefix_key=field_name))
+    elif isinstance(cfg, (list, tuple, set)):
+        for item in cfg:
+            found.extend(_extract_explicit_ref_pairs(item, by_lookup=by_lookup, self_keys=self_keys, prefix_key=prefix_key))
+    elif isinstance(cfg, str):
+        val = cfg.strip()
+        if val and val not in self_keys and val in by_lookup:
+            found.append((by_lookup[val], prefix_key or "ref"))
+    return found
+
+
+def _classify_aws_error(exc: Exception) -> str:
+    msg = str(exc)
+    if "AccessDenied" in msg or "Unauthorized" in msg:
+        return "access_denied"
+    if "Unsupported" in msg or "OperationNotFound" in msg:
+        return "unsupported"
+    return "error"
+
+
 def _paginate_list(client: Any, op_name: str, result_key: str, **kwargs) -> list[dict]:
     """Use native Boto3 paginators when available; fall back cleanly for unit test mocks."""
     if hasattr(client, "get_paginator"):
@@ -177,6 +215,7 @@ class AWSDiscoveryService:
                     tags = _tags_to_dict(inst.get("Tags"))
                     state = (inst.get("State") or {}).get("Name", "unknown")
                     sg_ids = [g.get("GroupId") for g in (inst.get("SecurityGroups") or []) if g.get("GroupId")]
+                    iam_profile_arn = (inst.get("IamInstanceProfile") or {}).get("Arn")
                     discovered.append({
                         "resource_type": "aws_instance",
                         "resource_id": iid,
@@ -192,9 +231,173 @@ class AWSDiscoveryService:
                             "subnet_id": inst.get("SubnetId"),
                             "vpc_id": inst.get("VpcId"),
                             "security_group_ids": sg_ids,
+                            **({"iam_instance_profile_arn": iam_profile_arn} if iam_profile_arn else {}),
                         },
                     })
             service_status["ec2:instances"] = {"status": "accessible", "count": inst_count}
+
+            # Route Tables
+            try:
+                rtbs = _paginate_list(ec2, "describe_route_tables", "RouteTables")
+                for rtb in rtbs:
+                    rtb_id = rtb.get("RouteTableId", "")
+                    if not rtb_id:
+                        continue
+                    tags = _tags_to_dict(rtb.get("Tags"))
+                    assocs = rtb.get("Associations") or []
+                    routes = rtb.get("Routes") or []
+                    subnet_ids = [a.get("SubnetId") for a in assocs if a.get("SubnetId")]
+                    gw_ids = [r.get("GatewayId") for r in routes if r.get("GatewayId") and r.get("GatewayId") != "local"]
+                    nat_ids = [r.get("NatGatewayId") for r in routes if r.get("NatGatewayId")]
+                    eni_ids = [r.get("NetworkInterfaceId") for r in routes if r.get("NetworkInterfaceId")]
+                    discovered.append({
+                        "resource_type": "aws_route_table",
+                        "resource_id": rtb_id,
+                        "resource_name": tags.get("Name") or rtb_id,
+                        "region": region,
+                        "availability_zone": None,
+                        "health_status": HealthStatus.HEALTHY,
+                        "tags": tags,
+                        "configuration": {
+                            "id": rtb_id,
+                            "vpc_id": rtb.get("VpcId"),
+                            "is_main": any(bool(a.get("Main")) for a in assocs),
+                            "subnet_ids": subnet_ids,
+                            "gateway_ids": gw_ids,
+                            "nat_gateway_ids": nat_ids,
+                            "network_interface_ids": eni_ids,
+                        },
+                    })
+                service_status["ec2:route_tables"] = {"status": "accessible", "count": len(rtbs)}
+            except KeyError:
+                pass
+            except Exception as sub_exc:
+                service_status["ec2:route_tables"] = {"status": _classify_aws_error(sub_exc), "error": str(sub_exc)}
+
+            # Internet Gateways
+            try:
+                igws = _paginate_list(ec2, "describe_internet_gateways", "InternetGateways")
+                for igw in igws:
+                    igw_id = igw.get("InternetGatewayId", "")
+                    if not igw_id:
+                        continue
+                    tags = _tags_to_dict(igw.get("Tags"))
+                    vpc_ids = [a.get("VpcId") for a in (igw.get("Attachments") or []) if a.get("VpcId")]
+                    discovered.append({
+                        "resource_type": "aws_internet_gateway",
+                        "resource_id": igw_id,
+                        "resource_name": tags.get("Name") or igw_id,
+                        "region": region,
+                        "availability_zone": None,
+                        "health_status": HealthStatus.HEALTHY,
+                        "tags": tags,
+                        "configuration": {
+                            "id": igw_id,
+                            "vpc_id": vpc_ids[0] if vpc_ids else None,
+                            "vpc_ids": vpc_ids,
+                        },
+                    })
+                service_status["ec2:internet_gateways"] = {"status": "accessible", "count": len(igws)}
+            except KeyError:
+                pass
+            except Exception as sub_exc:
+                service_status["ec2:internet_gateways"] = {"status": _classify_aws_error(sub_exc), "error": str(sub_exc)}
+
+            # NAT Gateways
+            try:
+                nats = _paginate_list(ec2, "describe_nat_gateways", "NatGateways")
+                for nat in nats:
+                    nat_id = nat.get("NatGatewayId", "")
+                    if not nat_id:
+                        continue
+                    tags = _tags_to_dict(nat.get("Tags"))
+                    state = str(nat.get("State", "available")).lower()
+                    discovered.append({
+                        "resource_type": "aws_nat_gateway",
+                        "resource_id": nat_id,
+                        "resource_name": tags.get("Name") or nat_id,
+                        "region": region,
+                        "availability_zone": None,
+                        "health_status": HealthStatus.HEALTHY if state == "available" else HealthStatus.DEGRADED,
+                        "tags": tags,
+                        "configuration": {
+                            "id": nat_id,
+                            "vpc_id": nat.get("VpcId"),
+                            "subnet_id": nat.get("SubnetId"),
+                            "connectivity_type": nat.get("ConnectivityType"),
+                            "state": state,
+                        },
+                    })
+                service_status["ec2:nat_gateways"] = {"status": "accessible", "count": len(nats)}
+            except KeyError:
+                pass
+            except Exception as sub_exc:
+                service_status["ec2:nat_gateways"] = {"status": _classify_aws_error(sub_exc), "error": str(sub_exc)}
+
+            # Network Interfaces (ENIs)
+            try:
+                enis = _paginate_list(ec2, "describe_network_interfaces", "NetworkInterfaces")
+                for eni in enis:
+                    eni_id = eni.get("NetworkInterfaceId", "")
+                    if not eni_id:
+                        continue
+                    tags = _tags_to_dict(eni.get("TagSet"))
+                    sg_ids = [g.get("GroupId") for g in (eni.get("Groups") or []) if g.get("GroupId")]
+                    att_inst = (eni.get("Attachment") or {}).get("InstanceId")
+                    eni_status = str(eni.get("Status", "in-use")).lower()
+                    discovered.append({
+                        "resource_type": "aws_network_interface",
+                        "resource_id": eni_id,
+                        "resource_name": eni_id,
+                        "region": region,
+                        "availability_zone": eni.get("AvailabilityZone"),
+                        "health_status": HealthStatus.HEALTHY if eni_status in ("in-use", "available") else HealthStatus.DEGRADED,
+                        "tags": tags,
+                        "configuration": {
+                            "id": eni_id,
+                            "vpc_id": eni.get("VpcId"),
+                            "subnet_id": eni.get("SubnetId"),
+                            "security_group_ids": sg_ids,
+                            **({"instance_id": att_inst} if att_inst else {}),
+                            "interface_type": eni.get("InterfaceType"),
+                            "status": eni_status,
+                        },
+                    })
+                service_status["ec2:network_interfaces"] = {"status": "accessible", "count": len(enis)}
+            except KeyError:
+                pass
+            except Exception as sub_exc:
+                service_status["ec2:network_interfaces"] = {"status": _classify_aws_error(sub_exc), "error": str(sub_exc)}
+
+            # Network ACLs
+            try:
+                nacls = _paginate_list(ec2, "describe_network_acls", "NetworkAcls")
+                for acl in nacls:
+                    acl_id = acl.get("NetworkAclId", "")
+                    if not acl_id:
+                        continue
+                    tags = _tags_to_dict(acl.get("Tags"))
+                    subnet_ids = [a.get("SubnetId") for a in (acl.get("Associations") or []) if a.get("SubnetId")]
+                    discovered.append({
+                        "resource_type": "aws_network_acl",
+                        "resource_id": acl_id,
+                        "resource_name": tags.get("Name") or acl_id,
+                        "region": region,
+                        "availability_zone": None,
+                        "health_status": HealthStatus.HEALTHY,
+                        "tags": tags,
+                        "configuration": {
+                            "id": acl_id,
+                            "vpc_id": acl.get("VpcId"),
+                            "is_default": bool(acl.get("IsDefault", False)),
+                            "subnet_ids": subnet_ids,
+                        },
+                    })
+                service_status["ec2:network_acls"] = {"status": "accessible", "count": len(nacls)}
+            except KeyError:
+                pass
+            except Exception as sub_exc:
+                service_status["ec2:network_acls"] = {"status": _classify_aws_error(sub_exc), "error": str(sub_exc)}
         except Exception as exc:
             service_status["ec2"] = {"status": "access_denied" if "AccessDenied" in str(exc) or "Unauthorized" in str(exc) else "error", "error": str(exc)}
 
@@ -271,7 +474,9 @@ class AWSDiscoveryService:
                         "multi_az": bool(db_inst.get("MultiAZ", False)),
                         "storage_encrypted": bool(db_inst.get("StorageEncrypted", False)),
                         "publicly_accessible": bool(db_inst.get("PubliclyAccessible", False)),
+                        "vpc_id": (db_inst.get("DBSubnetGroup") or {}).get("VpcId"),
                         "subnet_id": subnets[0] if subnets else None,
+                        "subnet_ids": subnets,
                         "security_group_ids": sg_ids,
                     },
                 })
@@ -306,6 +511,77 @@ class AWSDiscoveryService:
                     },
                 })
             service_status["elbv2"] = {"status": "accessible", "count": len(lbs)}
+
+            # Target Groups
+            try:
+                tgs = _paginate_list(elbv2, "describe_target_groups", "TargetGroups")
+                for tg in tgs:
+                    tg_arn = tg.get("TargetGroupArn", "")
+                    if not tg_arn:
+                        continue
+                    tg_name = tg.get("TargetGroupName", tg_arn)
+                    discovered.append({
+                        "resource_type": "aws_lb_target_group",
+                        "resource_id": tg_arn,
+                        "resource_name": tg_name,
+                        "region": region,
+                        "availability_zone": None,
+                        "health_status": HealthStatus.HEALTHY,
+                        "tags": {},
+                        "configuration": {
+                            "id": tg_arn,
+                            "vpc_id": tg.get("VpcId"),
+                            "protocol": tg.get("Protocol"),
+                            "port": tg.get("Port"),
+                            "target_type": tg.get("TargetType"),
+                            "load_balancer_arns": tg.get("LoadBalancerArns") or [],
+                        },
+                    })
+                service_status["elbv2:target_groups"] = {"status": "accessible", "count": len(tgs)}
+            except KeyError:
+                pass
+            except Exception as sub_exc:
+                service_status["elbv2:target_groups"] = {"status": _classify_aws_error(sub_exc), "error": str(sub_exc)}
+
+            # Listeners (per discovered Load Balancer)
+            try:
+                listener_count = 0
+                for lb in lbs:
+                    lb_arn = lb.get("LoadBalancerArn", "")
+                    if not lb_arn:
+                        continue
+                    lsts = _paginate_list(elbv2, "describe_listeners", "Listeners", LoadBalancerArn=lb_arn)
+                    for lst in lsts:
+                        l_arn = lst.get("ListenerArn", "")
+                        if not l_arn:
+                            continue
+                        listener_count += 1
+                        tg_arns = [
+                            act.get("TargetGroupArn")
+                            for act in (lst.get("DefaultActions") or [])
+                            if act.get("TargetGroupArn")
+                        ]
+                        discovered.append({
+                            "resource_type": "aws_lb_listener",
+                            "resource_id": l_arn,
+                            "resource_name": f"{lb.get('LoadBalancerName', 'lb')}:{lst.get('Port', '')}",
+                            "region": region,
+                            "availability_zone": None,
+                            "health_status": HealthStatus.HEALTHY,
+                            "tags": {},
+                            "configuration": {
+                                "id": l_arn,
+                                "load_balancer_arn": lb_arn,
+                                "protocol": lst.get("Protocol"),
+                                "port": lst.get("Port"),
+                                "target_group_arns": tg_arns,
+                            },
+                        })
+                service_status["elbv2:listeners"] = {"status": "accessible", "count": listener_count}
+            except KeyError:
+                pass
+            except Exception as sub_exc:
+                service_status["elbv2:listeners"] = {"status": _classify_aws_error(sub_exc), "error": str(sub_exc)}
         except Exception as exc:
             service_status["elbv2"] = {"status": "access_denied" if "AccessDenied" in str(exc) else "error", "error": str(exc)}
 
@@ -419,24 +695,23 @@ class AWSDiscoveryService:
 
         await db.flush()
 
-        # Persist explicit AWS relationships (subnet_id, vpc_id, security_group_ids)
+        # Persist explicit deduplicated AWS relationships across scalar, array, and nested config attributes
         for row in created_rows:
             cfg = row.configuration or {}
-            rel_pairs: list[tuple[str, str]] = []
-            for key in ("vpc_id", "subnet_id"):
-                val = cfg.get(key)
-                if val and val in by_aws_id and by_aws_id[val].id != row.id:
-                    rel_pairs.append((val, f"explicit_{key}"))
-            for list_key, rel_label in (("subnet_ids", "explicit_subnet"), ("security_group_ids", "explicit_security_group")):
-                for target_aws_id in cfg.get(list_key) or []:
-                    if target_aws_id in by_aws_id and by_aws_id[target_aws_id].id != row.id:
-                        rel_pairs.append((target_aws_id, rel_label))
-
-            for tgt_id_str, rel_type in rel_pairs:
+            extracted = _extract_explicit_ref_pairs(
+                cfg,
+                by_lookup=by_aws_id,
+                self_keys={row.resource_id, row.resource_name},
+            )
+            seen_targets: set[uuid.UUID] = set()
+            for tgt_row, field_key in extracted:
+                if tgt_row.id == row.id or tgt_row.id in seen_targets:
+                    continue
+                seen_targets.add(tgt_row.id)
                 db.add(ResourceRelationship(
                     source_resource_id=row.id,
-                    target_resource_id=by_aws_id[tgt_id_str].id,
-                    relationship_type=rel_type,
+                    target_resource_id=tgt_row.id,
+                    relationship_type=f"explicit_{field_key}",
                     weight=1.5,
                 ))
 

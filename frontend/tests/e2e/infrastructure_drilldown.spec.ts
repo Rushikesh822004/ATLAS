@@ -16,10 +16,11 @@ test.describe('Infrastructure Universe Snapshot Drill-down & Topology', () => {
     await page.goto('/infrastructure');
     await expect(page.locator('h1')).toContainText('Infrastructure Universe');
 
-    // Verify snapshot card exists
+    // Verify snapshot card exists with SEEDED DEMO identification badge
     const snapshotCard = page.locator('[data-testid^="snapshot-card-"]').first();
     await expect(snapshotCard).toBeVisible();
     await expect(snapshotCard).toContainText('AWS US-East-1 Production Topology');
+    await expect(snapshotCard).toContainText('SEEDED DEMO');
     await expect(snapshotCard).toContainText('5 resources');
 
     // 3. Click Snapshot Card to open drill-down view
@@ -41,9 +42,33 @@ test.describe('Infrastructure Universe Snapshot Drill-down & Topology', () => {
     const topologyHeading = page.locator('h2:has-text("Resource Dependency Topology")');
     await expect(topologyHeading).toBeVisible();
     await expect(page.locator('text=5 nodes, 5 edges')).toBeVisible();
+    await expect(page.locator('[data-testid="graph-legend"]')).toContainText('Explicit (2)');
+    await expect(page.locator('[data-testid="graph-legend"]')).toContainText('Inferred (3)');
+    await expect(page.locator('[data-testid="graph-legend"]')).toContainText('Components: 1');
 
     // Verify node with potential chokepoint badge in graph
     await expect(page.locator('text=POTENTIAL CHOKEPOINT')).toBeVisible();
+
+    // Verify clicking a node opens inspector with accurate upstream & downstream relationships
+    await page.click('[data-testid="graph-node-aws_subnet.production-public-subnet-a"]');
+    const inspector = page.locator('[data-testid="graph-node-inspector"]');
+    await expect(inspector).toBeVisible();
+    await expect(inspector).toContainText('Depends On (Upstream: 1)');
+    await expect(inspector).toContainText('aws_vpc.production-vpc');
+
+    // Verify graph section label and controls: filter by resource type, fit, fullscreen toggle, and reset layout
+    await expect(page.locator('[data-testid="section-network-infra"]')).toContainText('Network Infrastructure');
+    await expect(page.locator('[data-testid="btn-fit-view"]')).toBeVisible();
+    await expect(page.locator('[data-testid="btn-zoom-in"]')).toBeVisible();
+    await expect(page.locator('[data-testid="btn-zoom-out"]')).toBeVisible();
+    await page.click('[data-testid="btn-fullscreen-graph"]');
+    await expect(page.locator('[data-testid="btn-fullscreen-graph"]')).toContainText('Exit');
+    await page.click('[data-testid="btn-fullscreen-graph"]');
+
+    await page.selectOption('[data-testid="graph-type-filter"]', 'aws_vpc');
+    await expect(page.locator('[data-testid="graph-legend"]')).toBeVisible();
+    await page.click('[data-testid="btn-reset-layout"]');
+    await expect(page.locator('[data-testid="graph-node-aws_subnet.production-public-subnet-a"]')).toBeVisible();
 
     // 5. Verify Resource Inventory Table (5 Resources)
     const inventoryHeading = page.locator('h2:has-text("Resource Inventory (5 resources)")');

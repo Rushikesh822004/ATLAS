@@ -3,6 +3,10 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ATLAS_GLOSSARY, TermTooltip } from '../components/common/TermTooltip'
 import { ModuleGuide } from '../components/common/ModuleGuide'
+import { formatLoginError } from '../pages/LoginPage'
+import { getVisibleNavItems } from '../layouts/MainLayout'
+import { computeTopologicalLayout } from '../components/graph/DependencyGraphView'
+import type { GraphNode } from '../types'
 import {
   changeStatusConfig,
   experimentStatusConfig,
@@ -64,6 +68,74 @@ describe('ATLAS Frontend Utilities & Glossary Components', () => {
     expect(html).toContain('What it does')
     expect(html).toContain('Why it matters')
     expect(html).toContain('How to use it')
+  })
+
+  it('distinguishes invalid credentials from backend-unreachable 500 errors in formatLoginError', () => {
+    expect(
+      formatLoginError({ response: { status: 401, data: { detail: 'Incorrect email or password' } } })
+    ).toBe('Incorrect email or password')
+    expect(formatLoginError({ response: { status: 500, data: '' } })).toContain('port 8080')
+    expect(formatLoginError(new Error('Network Error'))).toContain('port 8080')
+    expect(formatLoginError({ response: { status: 400, data: {} } })).toBe(
+      'Login failed. Check your credentials.'
+    )
+  })
+
+  it('filters Admin-only navigation items properly in getVisibleNavItems', () => {
+    const adminPaths = getVisibleNavItems('admin').map((i) => i.to)
+    const engineerPaths = getVisibleNavItems('engineer').map((i) => i.to)
+
+    expect(adminPaths).toContain('/settings')
+    expect(adminPaths).toContain('/dashboard')
+    expect(adminPaths).toContain('/governance')
+
+    expect(engineerPaths).not.toContain('/settings')
+    expect(engineerPaths).toContain('/dashboard')
+    expect(engineerPaths).toContain('/changes')
+    expect(engineerPaths).toContain('/governance')
+  })
+
+  it('positions VPC at top tier, Subnets below VPC, and isolates standalone IAM roles on the right', () => {
+    const mk = (id: string, type: string, category = 'network'): GraphNode => ({
+      id,
+      type,
+      category,
+      action: 'no-op',
+      is_critical: type === 'aws_vpc' || type === 'aws_subnet',
+      is_destructive: false,
+      is_spof: type === 'aws_vpc',
+    })
+    const nodes: GraphNode[] = [
+      mk('aws_vpc.main', 'aws_vpc'),
+      mk('aws_subnet.sub-a', 'aws_subnet'),
+      mk('aws_subnet.sub-b', 'aws_subnet'),
+      mk('aws_route_table.rtb-1', 'aws_route_table'),
+      mk('aws_iam_role.role-1', 'aws_iam_role', 'security'),
+      mk('aws_iam_role.role-2', 'aws_iam_role', 'security'),
+    ]
+    const edges = [
+      { source: 'aws_subnet.sub-a', target: 'aws_vpc.main' },
+      { source: 'aws_subnet.sub-b', target: 'aws_vpc.main' },
+      { source: 'aws_route_table.rtb-1', target: 'aws_vpc.main' },
+    ]
+    const { positions, standaloneRoleIds } = computeTopologicalLayout(nodes, edges)
+
+    expect(standaloneRoleIds.has('aws_iam_role.role-1')).toBe(true)
+    expect(standaloneRoleIds.has('aws_iam_role.role-2')).toBe(true)
+    expect(standaloneRoleIds.has('aws_vpc.main')).toBe(false)
+
+    // VPC sits strictly above Subnets and Route Table
+    expect(positions['aws_vpc.main'].y).toBeLessThan(positions['aws_subnet.sub-a'].y)
+    expect(positions['aws_vpc.main'].y).toBeLessThan(positions['aws_route_table.rtb-1'].y)
+
+    // Standalone IAM roles sit to the right of all VPC infrastructure nodes
+    const maxInfraX = Math.max(
+      positions['aws_vpc.main'].x,
+      positions['aws_subnet.sub-a'].x,
+      positions['aws_subnet.sub-b'].x,
+      positions['aws_route_table.rtb-1'].x
+    )
+    expect(positions['aws_iam_role.role-1'].x).toBeGreaterThan(maxInfraX)
   })
 })
 

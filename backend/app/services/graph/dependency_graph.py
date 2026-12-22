@@ -43,6 +43,8 @@ DEPENDENCY_RULES: dict[str, list[str]] = {
     "aws_route_table_association": ["aws_subnet", "aws_route_table"],
     "aws_internet_gateway": ["aws_vpc"],
     "aws_nat_gateway": ["aws_subnet"],
+    "aws_network_interface": ["aws_subnet", "aws_security_group"],
+    "aws_network_acl": ["aws_vpc"],
     "aws_security_group": [],
     "aws_elasticache_cluster": ["aws_subnet", "aws_security_group"],
     "aws_s3_bucket": [],
