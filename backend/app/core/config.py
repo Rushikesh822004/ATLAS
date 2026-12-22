@@ -7,10 +7,15 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent.parent
 DEFAULT_DB_PATH = (ROOT_DIR / "data" / "atlas_persistent.db").as_posix()
+
+DEFAULT_DEV_SECRET_KEY = "atlas-dev-secret-key-CHANGE-IN-PRODUCTION-at-least-32-chars"
+DEFAULT_DEV_IDEMPOTENCY_SECRET = "atlas-dev-idempotency-secret-change-in-prod-32-chars"
+DEFAULT_DEV_PASSPORT_KEY = "atlas-dev-passport-signing-key-CHANGE-IN-PRODUCTION-v1"
 
 
 class Settings(BaseSettings):
@@ -32,7 +37,7 @@ class Settings(BaseSettings):
     PORT: int = 8080
 
     # ── Security ─────────────────────────────────────────────────────────────
-    SECRET_KEY: str = "atlas-dev-secret-key-CHANGE-IN-PRODUCTION-at-least-32-chars"
+    SECRET_KEY: str = DEFAULT_DEV_SECRET_KEY
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ALGORITHM: str = "HS256"
@@ -43,7 +48,7 @@ class Settings(BaseSettings):
     ATLAS_PASSPORT_KEY_RING: str = "{}"
 
     # ── Idempotency Cryptographic Secrets (Independent from JWT/Passport) ────
-    ATLAS_IDEMPOTENCY_SECRET: str = "atlas-dev-idempotency-secret-change-in-prod-32-chars"
+    ATLAS_IDEMPOTENCY_SECRET: str = DEFAULT_DEV_IDEMPOTENCY_SECRET
     ATLAS_IDEMPOTENCY_KEY_VERSION: str = "v1"
     ATLAS_IDEMPOTENCY_KEY_RING: str = "{}"
 
@@ -123,7 +128,41 @@ class Settings(BaseSettings):
             raise ValueError(
                 "ATLAS_PASSPORT_SECRET_KEY must be explicitly configured in production."
             )
-        return "atlas-dev-passport-signing-key-CHANGE-IN-PRODUCTION-v1"
+        return DEFAULT_DEV_PASSPORT_KEY
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> Settings:
+        """Fail closed in production if debug mode, dev defaults, short secrets, or key reuse occur."""
+        if self.ENVIRONMENT.strip().lower() != "production":
+            return self
+
+        if self.DEBUG:
+            raise ValueError("DEBUG must be False when ENVIRONMENT=production.")
+
+        jwt_key = (self.SECRET_KEY or "").strip()
+        if not jwt_key or jwt_key == DEFAULT_DEV_SECRET_KEY or "change-in-prod" in jwt_key.lower():
+            raise ValueError("SECRET_KEY must not use a development default in production.")
+        if len(jwt_key) < 32:
+            raise ValueError("SECRET_KEY must be at least 32 characters in production.")
+
+        idem_key = (self.ATLAS_IDEMPOTENCY_SECRET or "").strip()
+        if not idem_key or idem_key == DEFAULT_DEV_IDEMPOTENCY_SECRET or "change-in-prod" in idem_key.lower():
+            raise ValueError("ATLAS_IDEMPOTENCY_SECRET must not use a development default in production.")
+        if len(idem_key) < 32:
+            raise ValueError("ATLAS_IDEMPOTENCY_SECRET must be at least 32 characters in production.")
+
+        pass_key = self.passport_key.strip()
+        if pass_key == DEFAULT_DEV_PASSPORT_KEY or "change-in-prod" in pass_key.lower():
+            raise ValueError("ATLAS_PASSPORT_SECRET_KEY must not use a development default in production.")
+        if len(pass_key) < 32:
+            raise ValueError("ATLAS_PASSPORT_SECRET_KEY must be at least 32 characters in production.")
+
+        if len({jwt_key, idem_key, pass_key}) != 3:
+            raise ValueError(
+                "SECRET_KEY, ATLAS_IDEMPOTENCY_SECRET, and ATLAS_PASSPORT_SECRET_KEY must be distinct in production."
+            )
+
+        return self
 
 
 @lru_cache

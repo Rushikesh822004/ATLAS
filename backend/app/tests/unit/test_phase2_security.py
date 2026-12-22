@@ -401,6 +401,7 @@ def test_passport_signing_key_configuration():
         ENVIRONMENT="production",
         SECRET_KEY="jwt-secret-distinct-production-key-32-chars",
         ATLAS_PASSPORT_SECRET_KEY="passport-hmac-dedicated-secret-32-chars",
+        ATLAS_IDEMPOTENCY_SECRET="idempotency-dedicated-prod-key-32-chars",
     )
     assert cfg_explicit.passport_key == "passport-hmac-dedicated-secret-32-chars"
     assert cfg_explicit.passport_key != cfg_explicit.SECRET_KEY
@@ -415,21 +416,21 @@ def test_passport_signing_key_configuration():
     assert cfg_dev.passport_key != cfg_dev.SECRET_KEY
 
     # Production refuses missing dedicated Passport key
-    cfg_prod_missing = Settings(
-        ENVIRONMENT="production",
-        SECRET_KEY="jwt-prod-secret-key-32-characters-long",
-        ATLAS_PASSPORT_SECRET_KEY=None,
-        PASSPORT_SIGNING_KEY=None,
-    )
     with pytest.raises(ValueError, match="ATLAS_PASSPORT_SECRET_KEY"):
-        _ = cfg_prod_missing.passport_key
+        Settings(
+            ENVIRONMENT="production",
+            SECRET_KEY="jwt-prod-secret-key-32-characters-long",
+            ATLAS_IDEMPOTENCY_SECRET="idempotency-dedicated-prod-key-32-chars",
+            ATLAS_PASSPORT_SECRET_KEY=None,
+            PASSPORT_SIGNING_KEY=None,
+        )
 
     # Production refuses reusing JWT SECRET_KEY for Passport signing
     shared_key = "shared-secret-key-should-be-rejected-in-prod"
-    cfg_prod_shared = Settings(
-        ENVIRONMENT="production",
-        SECRET_KEY=shared_key,
-        ATLAS_PASSPORT_SECRET_KEY=shared_key,
-    )
     with pytest.raises(ValueError, match="distinct from JWT SECRET_KEY"):
-        _ = cfg_prod_shared.passport_key
+        Settings(
+            ENVIRONMENT="production",
+            SECRET_KEY=shared_key,
+            ATLAS_PASSPORT_SECRET_KEY=shared_key,
+            ATLAS_IDEMPOTENCY_SECRET="idempotency-dedicated-prod-key-32-chars",
+        )

@@ -36,7 +36,7 @@ from app.api.routes import (
     users,
 )
 from app.api.routes import settings as settings_route
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.database import engine, init_sqlite_wal
 from app.core.logging import get_logger, setup_logging
 from app.models import Base
@@ -77,29 +77,35 @@ async def lifespan(app: FastAPI):
 # Application Factory
 # ─────────────────────────────────────────────
 
-app = FastAPI(
-    title=settings.APP_NAME,
-    description=settings.APP_DESCRIPTION,
-    version=settings.APP_VERSION,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
-    lifespan=lifespan,
-)
+def create_app(app_settings: Settings | None = None) -> FastAPI:
+    """Build the FastAPI application with production-safe API documentation settings."""
+    active_settings = app_settings or settings
+    is_prod = active_settings.ENVIRONMENT.strip().lower() == "production"
 
-# ── Static Files Mounting ─────────────────────────────────────────────────────
-if STATIC_DIR.exists():
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    application = FastAPI(
+        title=active_settings.APP_NAME,
+        description=active_settings.APP_DESCRIPTION,
+        version=active_settings.APP_VERSION,
+        docs_url=None if is_prod else "/api/docs",
+        redoc_url=None if is_prod else "/api/redoc",
+        openapi_url=None if is_prod else "/api/openapi.json",
+        lifespan=lifespan,
+    )
+
+    if STATIC_DIR.exists():
+        application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=active_settings.cors_origins_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    return application
 
 
-# ── CORS Middleware ───────────────────────────────────────────────────────────
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app = create_app()
 
 
 _METRICS = {
