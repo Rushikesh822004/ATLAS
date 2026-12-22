@@ -9,6 +9,7 @@ import {
   Sliders, Zap, ShieldAlert
 } from 'lucide-react'
 import { changesApi, passportsApi, costApi, governanceApi, securityApi } from '@/services/api'
+import { useAuthStore } from '@/app/store'
 import { DependencyGraphView } from '@/components/graph/DependencyGraphView'
 import { TermTooltip } from '@/components/common/TermTooltip'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
@@ -79,6 +80,8 @@ export function ChangeDetailPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const { user } = useAuthStore()
+  const isAdmin = user?.role === 'admin'
 
   const [isGeneratingPassport, setIsGeneratingPassport] = useState(false)
   const [generateError, setGenerateError] = useState<string | null>(null)
@@ -211,7 +214,7 @@ export function ChangeDetailPage() {
             className="btn-primary text-xs flex items-center gap-1.5 py-1.5"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            Governance Gate
+            {isAdmin ? 'Governance Gate' : 'Submit for Approval (Governance Gate)'}
           </button>
         </div>
       </div>
@@ -642,6 +645,23 @@ export function ChangeDetailPage() {
                 {!assessment ? (
                   <div className="p-2 rounded bg-amber-500/5 border border-amber-500/20 text-[11px] text-amber-400/90">
                     Risk assessment must be completed before a Consequence Passport can be generated.
+                  </div>
+                ) : !isAdmin ? (
+                  <div className="space-y-2.5">
+                    <div
+                      className="p-2.5 rounded bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-300"
+                      data-testid="passport-admin-only-notice"
+                    >
+                      Issuing signed Consequence Passports requires <strong>Admin</strong> privileges. Submit this assessed change for Admin review.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/governance?changeId=${change.id}`)}
+                      className="btn-primary w-full text-xs flex items-center justify-center gap-1.5 py-2"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Submit for Approval
+                    </button>
                   </div>
                 ) : (
                   <button

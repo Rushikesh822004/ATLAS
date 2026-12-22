@@ -24,6 +24,7 @@ from app.models import (
     ConsequencePassport,
     PassportStatus,
     User,
+    UserRole,
 )
 from app.services.audit import record_audit_event
 from app.services.governance.governance_engine import GovernanceEngine
@@ -91,11 +92,12 @@ async def check_deployment_eligibility(
 async def record_approval_decision(
     submission: ApprovalSubmission,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "reviewer", "engineer")),
+    current_user: User = Depends(require_role("admin", "reviewer")),
 ):
     """
     Records an authorized human reviewer decision for a tenant Cloud Consequence Passport.
-    Requires `admin`, `reviewer`, or `engineer` role (viewers receive 403).
+    Requires `admin` or `reviewer` role (`engineer` and `viewer` receive 403).
+    Non-admin reviewers cannot approve their own created changes (separation of duties).
     Enforces two distinct approvers for High/Critical risk (score >= 30) and 1 approver for Low/Medium.
     """
     tenant_id = getattr(current_user, "tenant_id", "default")
@@ -139,6 +141,11 @@ async def record_approval_decision(
         )
     )
     change = change_res.scalar_one_or_none()
+    if change and change.created_by_id == current_user.id and current_user.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Separation of duties: reviewers cannot approve their own changes.",
+        )
 
     engine = GovernanceEngine()
     risk_score = float(getattr(change.assessment, "risk_score", 0.0) or 0.0) if change and change.assessment else 0.0

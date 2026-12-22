@@ -3,6 +3,19 @@ import { useNavigate } from 'react-router-dom'
 import { Activity, Eye, EyeOff, Loader2 } from 'lucide-react'
 import { useAuthStore } from '@/app/store'
 
+export function formatLoginError(err: unknown): string {
+  const axiosErr = err as { response?: { status?: number; data?: { detail?: unknown } } }
+  const detail = axiosErr?.response?.data?.detail
+  const status = axiosErr?.response?.status
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail
+  }
+  if (!axiosErr?.response || (status !== undefined && status >= 500)) {
+    return 'Cannot reach the ATLAS backend API (port 8080). Verify the backend server is running.'
+  }
+  return 'Login failed. Check your credentials.'
+}
+
 export function LoginPage() {
   const [email, setEmail] = useState('admin@atlas.local')
   const [password, setPassword] = useState('')
@@ -18,9 +31,7 @@ export function LoginPage() {
       await login(email, password)
       navigate('/dashboard')
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { detail?: string } } })
-        ?.response?.data?.detail || 'Login failed. Check your credentials.'
-      setError(typeof msg === 'string' ? msg : 'Login failed.')
+      setError(formatLoginError(err))
     }
   }
 

@@ -6,6 +6,7 @@ import {
   Activity, ArrowUpRight, RefreshCw, Compass, Plus
 } from 'lucide-react'
 import { awsApi, dashboardApi } from '@/services/api'
+import { useAuthStore } from '@/app/store'
 import { cn, timeAgo, changeStatusConfig } from '@/utils'
 import {
   ResponsiveContainer, PieChart, Pie, Cell, Tooltip
@@ -61,6 +62,7 @@ const RISK_COLORS: Record<string, string> = {
 
 export function DashboardPage() {
   const navigate = useNavigate()
+  const { user } = useAuthStore()
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['dashboard-stats'],
     queryFn: () => dashboardApi.getStats(false),
@@ -89,6 +91,17 @@ export function DashboardPage() {
             <h1 className="text-xl font-bold text-white">Platform Overview</h1>
             <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
               LIVE DATABASE METRICS
+            </span>
+            <span
+              data-testid="dashboard-user-role"
+              className={cn(
+                'text-[10px] font-mono uppercase px-2 py-0.5 rounded border font-semibold',
+                user?.role === 'admin'
+                  ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                  : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+              )}
+            >
+              ROLE: {user?.role || 'viewer'}
             </span>
             <button
               type="button"

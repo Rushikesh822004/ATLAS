@@ -58,7 +58,7 @@ async def list_findings(
 async def resolve_finding(
     finding_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "engineer", "reviewer")),
+    current_user: User = Depends(require_role("admin", "reviewer")),
 ):
     tenant_id = getattr(current_user, "tenant_id", "default")
     res = await db.execute(

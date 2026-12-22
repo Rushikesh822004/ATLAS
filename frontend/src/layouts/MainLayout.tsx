@@ -9,7 +9,12 @@ import {
 import { useAuthStore } from '@/app/store'
 import { cn } from '@/utils'
 
-const navItems = [
+const navItems: {
+  to: string
+  icon: typeof Compass
+  label: string
+  adminOnly?: boolean
+}[] = [
   { to: '/welcome', icon: Compass, label: 'Guided Demo' },
   { to: '/dashboard', icon: LayoutDashboard, label: 'Overview' },
   { to: '/infrastructure', icon: Server, label: 'Infrastructure' },
@@ -21,13 +26,19 @@ const navItems = [
   { to: '/resilience', icon: AlertTriangle, label: 'Resilience Debt' },
   { to: '/passports', icon: FileText, label: 'Passports' },
   { to: '/governance', icon: CheckSquare, label: 'Governance' },
-  { to: '/settings', icon: Settings, label: 'Settings' },
+  { to: '/settings', icon: Settings, label: 'Admin & Settings', adminOnly: true },
 ]
+
+export function getVisibleNavItems(role?: string | null) {
+  const normalized = (role || 'viewer').toLowerCase()
+  return navItems.filter((item) => !item.adminOnly || normalized === 'admin')
+}
 
 export function MainLayout() {
   const { user, logout } = useAuthStore()
   const navigate = useNavigate()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const visibleNavItems = getVisibleNavItems(user?.role)
 
   const handleLogout = () => {
     logout()
@@ -84,7 +95,7 @@ export function MainLayout() {
 
         <nav className="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
           <p className="section-heading px-2 mb-3">Platform</p>
-          {navItems.map(({ to, icon: Icon, label }) => (
+          {visibleNavItems.map(({ to, icon: Icon, label }) => (
             <NavLink
               key={to}
               to={to}
@@ -118,7 +129,21 @@ export function MainLayout() {
             </div>
             <div className="flex-1 min-w-0">
               <div className="text-xs font-medium text-gray-200 truncate">{user?.full_name || 'User'}</div>
-              <div className="text-[10px] text-gray-500 capitalize">{user?.role || 'viewer'}</div>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <span
+                  data-testid="sidebar-user-role"
+                  className={cn(
+                    'text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border',
+                    user?.role === 'admin'
+                      ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                      : user?.role === 'engineer'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-gray-800 text-gray-400 border-gray-700'
+                  )}
+                >
+                  {user?.role || 'viewer'}
+                </span>
+              </div>
             </div>
             <button
               onClick={handleLogout}

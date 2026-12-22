@@ -31,6 +31,7 @@ import type {
   InfrastructureSnapshot,
   MemoryHistoryItem,
   MinimalVerificationResponse,
+  PlatformSettings,
   RecoveryEvidenceItem,
   RecoveryObjective,
   ResilienceDebtItem,
@@ -87,6 +88,44 @@ export const authApi = {
   },
   me: async (): Promise<User> => {
     const res = await client.get('/auth/me');
+    return res.data;
+  },
+};
+
+export const usersApi = {
+  list: async (): Promise<User[]> => {
+    const res = await client.get('/users/');
+    return res.data;
+  },
+  create: async (data: {
+    email: string;
+    full_name: string;
+    password: string;
+    role: 'admin' | 'engineer' | 'reviewer' | 'viewer';
+  }): Promise<User> => {
+    const res = await client.post('/users/', data);
+    return res.data;
+  },
+  update: async (
+    userId: string,
+    data: { full_name?: string; role?: 'admin' | 'engineer' | 'reviewer' | 'viewer'; is_active?: boolean }
+  ): Promise<User> => {
+    const res = await client.patch(`/users/${userId}`, data);
+    return res.data;
+  },
+};
+
+export const settingsApi = {
+  getPlatform: async (): Promise<PlatformSettings> => {
+    const res = await client.get('/settings/platform');
+    return res.data;
+  },
+  updatePlatform: async (data: {
+    default_region: string;
+    require_change_description: boolean;
+    allow_engineer_simulations: boolean;
+  }): Promise<PlatformSettings> => {
+    const res = await client.put('/settings/platform', data);
     return res.data;
   },
 };

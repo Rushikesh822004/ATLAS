@@ -635,3 +635,16 @@ class AWSConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         Index("idx_aws_conn_tenant", "tenant_id"),
     )
+
+
+class TenantPlatformSetting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Per-tenant Admin-managed platform configuration (non-secret operational settings)."""
+    __tablename__ = "tenant_platform_settings"
+
+    tenant_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    default_region: Mapped[str] = mapped_column(String(50), nullable=False, default="us-east-1")
+    require_change_description: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    allow_engineer_simulations: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID_TYPE, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )

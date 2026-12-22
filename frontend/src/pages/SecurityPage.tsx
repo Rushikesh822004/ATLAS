@@ -2,12 +2,15 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ShieldCheck, CheckCircle, RefreshCw, Filter, Clock, Tag, Loader2, Info, AlertTriangle } from 'lucide-react'
 import { securityApi, changesApi } from '@/services/api'
+import { useAuthStore } from '@/app/store'
 import { TermTooltip } from '@/components/common/TermTooltip'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
 import { cn, severityBadgeClass, timeAgo, formatLocalDateTime } from '@/utils'
 import type { SecurityFindingItem, ChangeRequest } from '@/types'
 
 export function SecurityPage() {
+  const { user } = useAuthStore()
+  const canResolve = user?.role === 'admin' || user?.role === 'reviewer'
   const [selectedChangeId, setSelectedChangeId] = useState<string>('all')
   const [sourceFilter, setSourceFilter] = useState<string>('all')
   const [includeResolved, setIncludeResolved] = useState(false)
@@ -246,7 +249,7 @@ export function SecurityPage() {
                         <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-400 border border-emerald-500/20">
                           VERIFIED RESOLVED
                         </span>
-                      ) : (
+                      ) : canResolve ? (
                         <button
                           type="button"
                           disabled={resolvingId === f.id}
@@ -257,6 +260,13 @@ export function SecurityPage() {
                           {resolvingId === f.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle className="w-3 h-3" />}
                           Mark Resolved
                         </button>
+                      ) : (
+                        <span
+                          className="px-2 py-0.5 rounded text-[10px] font-mono bg-gray-900 text-gray-400 border border-gray-700"
+                          data-testid={`security-resolve-restricted-${f.id}`}
+                        >
+                          Sign-off: Admin / Reviewer
+                        </span>
                       )}
                     </div>
                   </div>

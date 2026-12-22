@@ -30,6 +30,7 @@ import {
   simulationsApi,
 } from '@/services/api'
 import { DependencyGraphView } from '@/components/graph/DependencyGraphView'
+import { useAuthStore } from '@/app/store'
 import { TermTooltip } from '@/components/common/TermTooltip'
 import { cn, severityBadgeClass } from '@/utils'
 import type { ChangeRequestDetail, DemoScenario } from '@/types'
@@ -48,6 +49,8 @@ const STEPS = [
 
 export function WelcomePage() {
   const navigate = useNavigate()
+  const { user } = useAuthStore()
+  const isAdmin = user?.role === 'admin'
   const [mode, setMode] = useState<'welcome' | 'guided'>('welcome')
   const [step, setStep] = useState<number>(1)
   const [activeChangeId, setActiveChangeId] = useState<string | null>(null)
@@ -572,10 +575,16 @@ export function WelcomePage() {
               <TermTooltip term="HMAC-SHA256" /> tamper-evident Passport.
             </p>
             <div className="flex flex-wrap gap-3">
-              <button type="button" onClick={runQuickPassport} disabled={!!busyMessage} className="btn-primary text-xs flex items-center gap-2" data-testid="btn-guided-passport">
-                <FileText className="w-4 h-4" />
-                {activeChange.passport ? 'Passport Already Issued' : 'Generate Signed Passport'}
-              </button>
+              {isAdmin ? (
+                <button type="button" onClick={runQuickPassport} disabled={!!busyMessage} className="btn-primary text-xs flex items-center gap-2" data-testid="btn-guided-passport">
+                  <FileText className="w-4 h-4" />
+                  {activeChange.passport ? 'Passport Already Issued' : 'Generate Signed Passport'}
+                </button>
+              ) : (
+                <span className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 px-3 py-2 rounded-lg">
+                  Admin role required to issue Passports. Proceed to Step 9 to submit this change for review.
+                </span>
+              )}
               <button type="button" onClick={() => navigate('/passports')} className="btn-secondary text-xs">
                 Open Passport Registry (Export PDF / Tamper Demo)
               </button>

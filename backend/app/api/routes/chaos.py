@@ -27,6 +27,7 @@ from app.models import (
     RecoveryEvidence,
     RecoveryObjective,
     User,
+    UserRole,
 )
 from app.services.audit import record_audit_event
 from app.services.chaos.chaos_engine import (
@@ -110,7 +111,7 @@ async def list_objectives(
 async def create_objective(
     req: RecoveryObjectiveCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "engineer")),
+    current_user: User = Depends(require_role("admin")),
 ):
     obj = RecoveryObjective(
         owner_id=current_user.id,
@@ -216,6 +217,13 @@ async def execute_experiment(
         objective = obj_res.scalar_one_or_none()
         if not objective:
             raise HTTPException(status_code=404, detail="Recovery objective not found")
+
+    # Enforce Mode B (ISOLATED_SANDBOX) Docker chaos strictly for Admin
+    if req.execution_mode == "ISOLATED_SANDBOX" and current_user.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Isolated Docker sandbox chaos execution requires Admin privileges. Engineers may run Mode A (SIMULATED) experiments.",
+        )
 
     # Never trust client-provided bypass parameters
     safe_params = {k: v for k, v in (req.parameters or {}).items() if k != "authorized_sandbox_override"}
@@ -396,6 +404,12 @@ async def execute_staged_experiment(
         parameters=params,
         execution_mode=exec_mode,
     )
+
+    if exec_mode == "ISOLATED_SANDBOX" and current_user.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Isolated Docker sandbox chaos execution requires Admin privileges.",
+        )
 
     engine = ChaosEngineeringEngine()
     try:

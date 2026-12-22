@@ -35,6 +35,7 @@ from app.api.routes import (
     simulations,
     users,
 )
+from app.api.routes import settings as settings_route
 from app.core.config import get_settings
 from app.core.database import engine, init_sqlite_wal
 from app.core.logging import get_logger, setup_logging
@@ -171,6 +172,7 @@ API_PREFIX = "/api/v1"
 app.include_router(health.router, prefix=API_PREFIX, tags=["Health"])
 app.include_router(auth.router, prefix=API_PREFIX, tags=["Authentication"])
 app.include_router(users.router, prefix=API_PREFIX, tags=["Users"])
+app.include_router(settings_route.router, prefix=API_PREFIX, tags=["Settings"])
 app.include_router(dashboard.router, prefix=API_PREFIX, tags=["Dashboard"])
 app.include_router(aws.router, prefix=API_PREFIX, tags=["AWS Integration"])
 app.include_router(ci.router, prefix=API_PREFIX, tags=["CI/CD Gate"])

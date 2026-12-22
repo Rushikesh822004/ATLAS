@@ -75,7 +75,7 @@ async def list_aws_connections(
 async def create_aws_connection(
     payload: AWSConnectionCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "engineer")),
+    current_user: User = Depends(require_role("admin")),
 ):
     if payload.connection_mode not in ("sts_assume_role", "ambient_iam"):
         raise HTTPException(status_code=400, detail="connection_mode must be 'sts_assume_role' or 'ambient_iam'.")
@@ -120,7 +120,7 @@ async def create_aws_connection(
 async def validate_aws_connection(
     conn_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "engineer")),
+    current_user: User = Depends(require_role("admin")),
 ):
     tenant_id = getattr(current_user, "tenant_id", "default")
     res = await db.execute(
@@ -169,7 +169,7 @@ async def discover_from_aws_connection(
     conn_id: UUID,
     snapshot_name: str | None = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "engineer")),
+    current_user: User = Depends(require_role("admin")),
 ):
     tenant_id = getattr(current_user, "tenant_id", "default")
     res = await db.execute(
@@ -311,7 +311,7 @@ async def get_connection_cloudwatch_metrics(
 async def delete_aws_connection(
     conn_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("admin", "engineer")),
+    current_user: User = Depends(require_role("admin")),
 ):
     tenant_id = getattr(current_user, "tenant_id", "default")
     res = await db.execute(

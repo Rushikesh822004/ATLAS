@@ -12,9 +12,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.auth import get_current_user
+from app.api.routes.auth import get_current_user, require_role
 from app.core.database import get_db
-from app.models import ChangeRequest, SimulationScenario, User
+from app.models import ChangeRequest, SimulationScenario, TenantPlatformSetting, User, UserRole
 from app.schemas import SimulationScenarioResponse
 from app.services.simulation.simulator import CounterfactualSimulator
 
@@ -36,13 +36,24 @@ class ScenarioCompareRequest(BaseModel):
 async def compare_scenarios(
     req: ScenarioCompareRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin", "engineer")),
 ):
     """
     Simulates and compares infrastructure permutations.
     Validates optional change_request_id belongs to current_user's tenant.
     """
     tenant_id = getattr(current_user, "tenant_id", "default")
+    if current_user.role == UserRole.ENGINEER:
+        pref = (
+            await db.execute(
+                select(TenantPlatformSetting).where(TenantPlatformSetting.tenant_id == tenant_id)
+            )
+        ).scalar_one_or_none()
+        if pref and not pref.allow_engineer_simulations:
+            raise HTTPException(
+                status_code=403,
+                detail="Engineer counterfactual simulations are disabled by Admin platform settings.",
+            )
     if req.change_request_id:
         cr_res = await db.execute(
             select(ChangeRequest).where(

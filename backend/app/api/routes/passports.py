@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import get_current_user
+from app.api.routes.auth import get_current_user, require_role
 from app.core.database import get_db
 from app.models import (
     ChangeAssessment,
@@ -115,7 +115,7 @@ async def download_passport_pdf(
 async def generate_passport(
     change_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin")),
 ):
     """Generates a cryptographically signed Cloud Consequence Passport linking all stage evidence."""
     tenant_id = getattr(current_user, "tenant_id", "default")

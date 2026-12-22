@@ -14,6 +14,7 @@ import {
   AlertCircle,
 } from 'lucide-react'
 import { changesApi, resilienceApi } from '@/services/api'
+import { useAuthStore } from '@/app/store'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
 import { severityBadgeClass, timeAgo, cn } from '@/utils'
 import type { DebtStatus, ResilienceDebtItem } from '@/types'
@@ -27,6 +28,8 @@ interface ConfirmModalState {
 }
 
 export function ResiliencePage() {
+  const { user } = useAuthStore()
+  const canAcceptRisk = user?.role === 'admin' || user?.role === 'reviewer'
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState | null>(null)
   const [resolutionNotes, setResolutionNotes] = useState('')
   const [updatingId, setUpdatingId] = useState<string | null>(null)
@@ -340,8 +343,8 @@ export function ResiliencePage() {
                       </button>
                     )}
 
-                    {/* Action 3: Accept Risk (accepted) */}
-                    {item.status !== 'accepted' && (
+                    {/* Action 3: Accept Risk (accepted — Admin / Reviewer only) */}
+                    {canAcceptRisk && item.status !== 'accepted' && (
                       <button
                         type="button"
                         disabled={isUpdating}

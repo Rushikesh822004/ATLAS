@@ -45,6 +45,10 @@ export interface InfrastructureSnapshot {
   checksum: string;
   captured_at: string;
   resource_count: number;
+  source_type?: 'aws_live_discovery' | 'seeded_demo' | string;
+  discovery_status?: 'completed' | 'partial' | 'error' | 'demo' | string | null;
+  account_id?: string | null;
+  region?: string | null;
 }
 
 export interface MemoryHistoryItem {
@@ -231,6 +235,8 @@ export interface GraphNode {
   criticality_reason?: string;
   upstream?: string[];
   downstream?: string[];
+  resource_id?: string;
+  resource_name?: string;
 }
 
 export interface GraphEdge {
@@ -242,6 +248,7 @@ export interface GraphEdge {
   is_inferred?: boolean;
   label?: string;
   reason?: string;
+  source_field?: string;
 }
 
 export interface GraphTopology {
@@ -255,6 +262,7 @@ export interface GraphTopology {
     is_dag: boolean;
     inferred_edge_count?: number;
     explicit_edge_count?: number;
+    connected_components?: number;
   };
   single_points_of_failure: string[];
   critical_paths?: string[][];
@@ -599,6 +607,15 @@ export interface DashboardStats {
   security_findings: number;
   recent_changes: ChangeRequest[];
   risk_distribution: Record<RiskLevel, number>;
+}
+
+export interface PlatformSettings {
+  tenant_id: string;
+  default_region: string;
+  require_change_description: boolean;
+  allow_engineer_simulations: boolean;
+  updated_at: string | null;
+  policy: GovernancePolicyConfig;
 }
 
 export interface HealthResponse {

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.auth import get_current_user, require_role
 from app.core.database import get_db
-from app.models import ChangeRequest, DebtStatus, ResilienceDebt, User
+from app.models import ChangeRequest, DebtStatus, ResilienceDebt, User, UserRole
 from app.schemas import DebtStatusUpdate, ResilienceDebtResponse
 from app.services.audit import record_audit_event
 
@@ -73,6 +73,12 @@ async def update_debt_status(
     debt = res.scalar_one_or_none()
     if not debt:
         raise HTTPException(status_code=404, detail="Resilience debt record not found")
+
+    if update.status == DebtStatus.ACCEPTED and current_user.role == UserRole.ENGINEER:
+        raise HTTPException(
+            status_code=403,
+            detail="Accepting resilience risk requires Admin or Reviewer privileges.",
+        )
 
     prev_status = debt.status.value
     debt.status = update.status

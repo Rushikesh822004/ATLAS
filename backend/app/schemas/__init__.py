@@ -113,6 +113,12 @@ class UserCreate(UserBase):
     role: str = "viewer"
 
 
+class UserUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=255)
+    role: str | None = None
+    is_active: bool | None = None
+
+
 class UserResponse(UserBase):
     id: UUID
     role: str
@@ -121,6 +127,21 @@ class UserResponse(UserBase):
     last_login_at: datetime | None = None
 
     model_config = {"from_attributes": True}
+
+
+class PlatformSettingsUpdate(BaseModel):
+    default_region: str = Field(default="us-east-1", max_length=50)
+    require_change_description: bool = False
+    allow_engineer_simulations: bool = True
+
+
+class PlatformSettingsResponse(BaseModel):
+    tenant_id: str
+    default_region: str
+    require_change_description: bool
+    allow_engineer_simulations: bool
+    updated_at: datetime | None = None
+    policy: dict[str, Any] = {}
 
 
 # ─────────────────────────────────────────────
@@ -135,6 +156,10 @@ class SnapshotResponse(BaseModel):
     checksum: str
     captured_at: datetime
     resource_count: int | None = 0
+    source_type: str = "seeded_demo"
+    discovery_status: str | None = None
+    account_id: str | None = None
+    region: str | None = None
 
     model_config = {"from_attributes": True}
 

@@ -18,6 +18,7 @@ import {
   Plus,
 } from 'lucide-react'
 import { changesApi, chaosApi } from '@/services/api'
+import { useAuthStore } from '@/app/store'
 import { TermTooltip } from '@/components/common/TermTooltip'
 import { ModuleGuide } from '@/components/common/ModuleGuide'
 import { cn, timeAgo, experimentStatusConfig } from '@/utils'
@@ -82,6 +83,8 @@ interface ActiveExecutionState {
 
 export function ChaosPage() {
   const [searchParams] = useSearchParams()
+  const { user } = useAuthStore()
+  const isAdmin = user?.role === 'admin'
   const [selectedTemplate, setSelectedTemplate] = useState<string | null>(null)
   const [executionMode, setExecutionMode] = useState<'SIMULATED' | 'ISOLATED_SANDBOX'>('SIMULATED')
   const [targetResource, setTargetResource] = useState('mock-sandbox-pod-1')
@@ -299,16 +302,25 @@ export function ChaosPage() {
             </button>
             <button
               type="button"
-              onClick={() => setExecutionMode('ISOLATED_SANDBOX')}
+              disabled={!isAdmin}
+              onClick={() => isAdmin && setExecutionMode('ISOLATED_SANDBOX')}
               className={cn(
                 'p-3 rounded-lg border text-left transition-all',
-                executionMode === 'ISOLATED_SANDBOX' ? 'border-emerald-500 bg-emerald-500/10 text-white' : 'border-gray-800 bg-gray-950 text-gray-400'
+                !isAdmin
+                  ? 'border-gray-800 bg-gray-950/50 text-gray-500 opacity-60 cursor-not-allowed'
+                  : executionMode === 'ISOLATED_SANDBOX'
+                  ? 'border-emerald-500 bg-emerald-500/10 text-white'
+                  : 'border-gray-800 bg-gray-950 text-gray-400'
               )}
               data-testid="btn-mode-sandbox"
             >
-              <span className="font-semibold block">Mode B: Local Docker Sandbox</span>
+              <span className="font-semibold block">Mode B: Local Docker Sandbox {!isAdmin && '(Admin Only)'}</span>
               <span className="text-[10px] text-gray-400">
-                {sandboxStatus?.available ? `Docker v${sandboxStatus.docker_version} online` : 'Docker daemon unavailable'}
+                {!isAdmin
+                  ? 'Engineers may run Mode A simulations'
+                  : sandboxStatus?.available
+                  ? `Docker v${sandboxStatus.docker_version} online`
+                  : 'Docker daemon unavailable'}
               </span>
             </button>
           </div>
@@ -369,14 +381,16 @@ export function ChaosPage() {
                 ))}
               </select>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowSloForm((v) => !v)}
-              className="btn-secondary text-xs py-1.5 px-2.5 flex items-center gap-1"
-              data-testid="btn-toggle-slo-form"
-            >
-              <Plus className="w-3.5 h-3.5" /> New SLO
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowSloForm((v) => !v)}
+                className="btn-secondary text-xs py-1.5 px-2.5 flex items-center gap-1"
+                data-testid="btn-toggle-slo-form"
+              >
+                <Plus className="w-3.5 h-3.5" /> New SLO
+              </button>
+            )}
           </div>
 
           {showSloForm && (

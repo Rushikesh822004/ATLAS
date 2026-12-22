@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import get_current_user
+from app.api.routes.auth import get_current_user, require_role
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.logging import get_logger
@@ -55,7 +55,7 @@ async def list_changes(
 async def create_change(
     change_in: ChangeRequestCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin", "engineer")),
 ):
     """
     Submit a Terraform plan JSON for parsing and full consequence analysis.
@@ -160,7 +160,7 @@ async def upload_plan(
     file: UploadFile = File(...),
     force_reanalysis: bool | None = False,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin", "engineer")),
 ):
     """Upload a Terraform plan JSON file exported via `terraform show -json tfplan` (Max 10MB)."""
     if not file.filename or not file.filename.lower().endswith(".json"):

@@ -66,7 +66,7 @@ export function GovernancePage() {
     queryFn: governanceApi.getPolicy,
   })
 
-  const canApprove = user?.role === 'admin' || user?.role === 'reviewer' || user?.role === 'engineer'
+  const canApprove = user?.role === 'admin' || user?.role === 'reviewer'
 
   const handleSubmitDecision = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -277,10 +277,15 @@ export function GovernancePage() {
             <h2 className="text-sm font-semibold text-white">Submit Review Decision</h2>
 
             {!canApprove ? (
-              <div className="p-3.5 rounded-lg bg-amber-950/30 border border-amber-800/40 text-xs text-amber-300 flex items-start gap-2">
+              <div
+                className="p-3.5 rounded-lg bg-amber-950/30 border border-amber-800/40 text-xs text-amber-300 flex items-start gap-2"
+                data-testid="governance-role-restricted"
+              >
                 <Lock className="w-4 h-4 flex-shrink-0 mt-0.5" />
                 <span>
-                  Your role (<strong>{user?.role}</strong>) is read-only. Approval requires an Engineer, Reviewer, or Admin role.
+                  Your role (<strong className="uppercase">{user?.role || 'viewer'}</strong>) can submit changes and check readiness gates,
+                  but cannot approve/reject governance requests or approve your own changes. Decisions require an{' '}
+                  <strong>Admin</strong> or <strong>Reviewer</strong>.
                 </span>
               </div>
             ) : !eligibility?.passport_id ? (
