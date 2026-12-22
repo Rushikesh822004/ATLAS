@@ -45,7 +45,7 @@ def _extract_explicit_ref_pairs(
                 continue
             field_name = k if not prefix_key else prefix_key
             found.extend(_extract_explicit_ref_pairs(v, by_lookup=by_lookup, self_keys=self_keys, prefix_key=field_name))
-    elif isinstance(cfg, (list, tuple, set)):
+    elif isinstance(cfg, list | tuple | set):
         for item in cfg:
             found.extend(_extract_explicit_ref_pairs(item, by_lookup=by_lookup, self_keys=self_keys, prefix_key=prefix_key))
     elif isinstance(cfg, str):

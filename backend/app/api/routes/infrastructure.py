@@ -96,7 +96,7 @@ def _collect_config_references(cfg: object, parent_key: str = "") -> list[tuple[
                 continue
             field_name = k if not parent_key else parent_key
             refs.extend(_collect_config_references(v, field_name))
-    elif isinstance(cfg, (list, tuple, set)):
+    elif isinstance(cfg, list | tuple | set):
         for item in cfg:
             refs.extend(_collect_config_references(item, parent_key))
     elif isinstance(cfg, str):
