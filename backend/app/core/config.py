@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -68,6 +69,66 @@ class Settings(BaseSettings):
     DATABASE_SYNC_URL: str = f"sqlite:///{DEFAULT_DB_PATH}"
     DATABASE_POOL_SIZE: int = 10
     DATABASE_MAX_OVERFLOW: int = 20
+
+    @property
+    def async_database_url(self) -> str:
+        """
+        Return a SQLAlchemy async-compatible database URL.
+        Normalizes postgres://, postgresql://, and postgresql+psycopg2:// to
+        postgresql+asyncpg:// and strips query params unsupported by asyncpg.
+        """
+        raw = (self.DATABASE_URL or "").strip()
+        if "sqlite" in raw:
+            return raw
+        parts = urlsplit(raw)
+        scheme = parts.scheme.lower()
+        if scheme in ("postgres", "postgresql", "postgresql+psycopg2", "postgresql+asyncpg"):
+            scheme = "postgresql+asyncpg"
+        filtered_qs = [
+            (k, v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if k.lower() not in ("sslmode", "channel_binding", "ssl")
+        ]
+        return urlunsplit((scheme, parts.netloc, parts.path, urlencode(filtered_qs), parts.fragment))
+
+    @property
+    def async_database_ssl(self) -> bool:
+        """Determine whether asyncpg should enable TLS (e.g. Neon ?sslmode=require)."""
+        raw = (self.DATABASE_URL or "").strip()
+        if "sqlite" in raw:
+            return False
+        parts = urlsplit(raw)
+        qs = {k.lower(): v.lower() for k, v in parse_qsl(parts.query, keep_blank_values=True)}
+        if qs.get("sslmode") in ("require", "verify-ca", "verify-full", "prefer"):
+            return True
+        if qs.get("ssl") in ("true", "1", "require"):
+            return True
+        host = (parts.hostname or "").lower()
+        return host.endswith(".neon.tech")
+
+    @property
+    def sync_database_url(self) -> str:
+        """
+        Return a synchronous SQLAlchemy URL for Alembic migrations.
+        If DATABASE_SYNC_URL is still the SQLite default while DATABASE_URL points
+        to PostgreSQL, derive postgresql+psycopg2:// from DATABASE_URL automatically.
+        """
+        raw_sync = (self.DATABASE_SYNC_URL or "").strip()
+        raw_async = (self.DATABASE_URL or "").strip()
+        default_sync = f"sqlite:///{DEFAULT_DB_PATH}"
+
+        target = raw_sync
+        if (not raw_sync or raw_sync == default_sync) and "sqlite" not in raw_async:
+            target = raw_async
+
+        if "sqlite" in target:
+            return target
+
+        parts = urlsplit(target)
+        scheme = parts.scheme.lower()
+        if scheme in ("postgres", "postgresql", "postgresql+asyncpg", "postgresql+psycopg2"):
+            scheme = "postgresql+psycopg2"
+        return urlunsplit((scheme, parts.netloc, parts.path, parts.query, parts.fragment))
 
     # ── Redis ─────────────────────────────────────────────────────────────────
     REDIS_URL: str = "redis://:atlas_redis_secret@localhost:6379/0"

@@ -21,7 +21,7 @@ if config is not None:
     x_args = context.get_x_argument(as_dictionary=True)
     db_url = x_args.get("db_url")
     if not db_url:
-        db_url = settings.DATABASE_SYNC_URL
+        db_url = settings.sync_database_url
 
     if "sqlite" in db_url:
         init_sqlite_wal(db_url)

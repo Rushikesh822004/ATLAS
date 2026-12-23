@@ -121,3 +121,17 @@ def test_docker_compose_prod_hardening_structure():
     assert "./backend:/app" not in content
     assert "./frontend:/app" not in content
     assert "internal: true" in content
+
+
+def test_postgres_async_sync_url_normalization_and_neon_ssl():
+    neon_url = "postgresql://user:pass@ep-cool-host.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    cfg = Settings(ENVIRONMENT="development", DATABASE_URL=neon_url)
+    assert cfg.async_database_url == "postgresql+asyncpg://user:pass@ep-cool-host.ap-southeast-1.aws.neon.tech/neondb"
+    assert cfg.async_database_ssl is True
+    assert cfg.sync_database_url == "postgresql+psycopg2://user:pass@ep-cool-host.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+
+    # Legacy postgres:// scheme also normalizes cleanly
+    legacy_cfg = Settings(ENVIRONMENT="development", DATABASE_URL="postgres://u:p@db.internal:5432/atlas")
+    assert legacy_cfg.async_database_url == "postgresql+asyncpg://u:p@db.internal:5432/atlas"
+    assert legacy_cfg.async_database_ssl is False
+    assert legacy_cfg.sync_database_url == "postgresql+psycopg2://u:p@db.internal:5432/atlas"

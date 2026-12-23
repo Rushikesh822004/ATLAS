@@ -28,17 +28,20 @@ if os.environ.get("ATLAS_E2E_MODE") == "1":
         )
 
 # Engine keyword arguments: support both PostgreSQL pool options and SQLite
+async_db_url = settings.async_database_url
 engine_kwargs: dict = {"echo": settings.DEBUG}
-if "sqlite" not in settings.DATABASE_URL:
+if "sqlite" not in async_db_url:
     engine_kwargs.update({
         "pool_size": settings.DATABASE_POOL_SIZE,
         "max_overflow": settings.DATABASE_MAX_OVERFLOW,
         "pool_pre_ping": True,
     })
+    if settings.async_database_ssl:
+        engine_kwargs["connect_args"] = {"ssl": "require"}
 
 # Async engine for application use
 engine = create_async_engine(
-    settings.DATABASE_URL,
+    async_db_url,
     **engine_kwargs,
 )
 
