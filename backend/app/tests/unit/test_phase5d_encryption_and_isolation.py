@@ -67,7 +67,7 @@ def test_fernet_encryption_roundtrip_and_prod_validation():
         "ATLAS_PASSPORT_SECRET_KEY": "prod-passport-hmac-secret-with-entropy-32c",
     }
     with pytest.raises(ValueError, match="ATLAS_DATA_ENCRYPTION_KEY must be explicitly configured"):
-        Settings(**base_prod)
+        Settings(**base_prod, _env_file=None)
 
     with pytest.raises(ValueError, match="valid 32-byte URL-safe base64 Fernet key"):
         Settings(**base_prod, ATLAS_DATA_ENCRYPTION_KEY="not-a-fernet-key")

@@ -21,7 +21,7 @@ DEFAULT_DEV_DATA_ENCRYPTION_KEY = "YXRsYXMtZGV2LWZlcm5ldC1rZXktMzItYnl0ZXMtMDE="
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(str(ROOT_DIR / ".env"), ".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
