@@ -36,6 +36,7 @@ from app.schemas import (
     TokenResponse,
     UserResponse,
 )
+from app.services.audit import record_audit_event
 
 router = APIRouter(prefix="/auth")
 settings = get_settings()
@@ -43,22 +44,25 @@ logger = get_logger(__name__)
 security = HTTPBearer()
 
 
-async def _is_revoked_by_password_change(db: AsyncSession, user_id: UUID, payload: dict) -> bool:
-    """Reject tokens issued at or before the user's latest password-change revocation timestamp."""
-    pwd_res = await db.execute(
+async def _is_revoked_by_user_cutoff(db: AsyncSession, user_id: UUID, payload: dict) -> bool:
+    """Reject tokens issued at or before the user's latest password-change or all-sessions revocation timestamp."""
+    cutoff_res = await db.execute(
         select(RevokedTokenFamily)
         .where(
             RevokedTokenFamily.user_id == user_id,
-            RevokedTokenFamily.family_id.like("pwd-change-%"),
+            (
+                RevokedTokenFamily.family_id.like("pwd-change-%")
+                | RevokedTokenFamily.family_id.like("all-sessions-%")
+            ),
         )
         .order_by(RevokedTokenFamily.revoked_at.desc())
         .limit(1)
     )
-    pwd_rev = pwd_res.scalar_one_or_none()
-    if not pwd_rev or not pwd_rev.revoked_at:
+    cutoff_rev = cutoff_res.scalar_one_or_none()
+    if not cutoff_rev or not cutoff_rev.revoked_at:
         return False
 
-    revoked_dt = pwd_rev.revoked_at if pwd_rev.revoked_at.tzinfo else pwd_rev.revoked_at.replace(tzinfo=UTC)
+    revoked_dt = cutoff_rev.revoked_at if cutoff_rev.revoked_at.tzinfo else cutoff_rev.revoked_at.replace(tzinfo=UTC)
     revoked_us = int(revoked_dt.timestamp() * 1_000_000)
 
     if payload.get("iat_us") is not None:
@@ -67,6 +71,29 @@ async def _is_revoked_by_password_change(db: AsyncSession, user_id: UUID, payloa
         token_us = int(float(payload.get("iat", 0)) * 1_000_000)
 
     return token_us <= revoked_us
+
+
+async def _revoke_family_idempotent(
+    db: AsyncSession,
+    *,
+    family_id: str,
+    user_id: UUID,
+    reason: str,
+) -> bool:
+    """Insert a RevokedTokenFamily record if not already revoked. Returns True if newly added."""
+    existing = await db.execute(
+        select(RevokedTokenFamily).where(RevokedTokenFamily.family_id == family_id)
+    )
+    if existing.scalar_one_or_none():
+        return False
+    db.add(RevokedTokenFamily(
+        family_id=family_id,
+        user_id=user_id,
+        revoked_at=datetime.now(UTC),
+        reason=reason,
+    ))
+    await db.flush()
+    return True
 
 
 async def get_current_user(
@@ -113,11 +140,11 @@ async def get_current_user(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-    # Check if user changed password after this token was issued
-    if await _is_revoked_by_password_change(db, user_id, payload):
+    # Check if user changed password or logged out of all sessions after this token was issued
+    if await _is_revoked_by_user_cutoff(db, user_id, payload):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session revoked due to password change. Re-authentication required.",
+            detail="Session revoked. Re-authentication required.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
@@ -126,6 +153,17 @@ async def get_current_user(
     if not user:
         raise credentials_exception
     return user
+
+
+def resolve_user_tenant_id(user: User | None) -> str:
+    """Resolve authenticated user's explicit tenant_id, failing closed if missing."""
+    tenant_id = getattr(user, "tenant_id", None) if user is not None else None
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Authenticated user is missing a valid tenant assignment.",
+        )
+    return tenant_id.strip()
 
 
 def require_role(*roles: str):
@@ -208,11 +246,11 @@ async def refresh_token(request: RefreshRequest, db: AsyncSession = Depends(get_
             detail="Token family has been revoked. Re-authentication required.",
         )
 
-    # 1b. Check if user changed password after this refresh token was issued
-    if await _is_revoked_by_password_change(db, user_id, payload):
+    # 1b. Check if user changed password or logged out of all sessions after this refresh token was issued
+    if await _is_revoked_by_user_cutoff(db, user_id, payload):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Session revoked due to password change. Re-authentication required.",
+            detail="Session revoked. Re-authentication required.",
         )
 
     # 2. Check if this specific JTI was already consumed
@@ -234,11 +272,11 @@ async def refresh_token(request: RefreshRequest, db: AsyncSession = Depends(get_
             detail="Token reuse detected. All sessions in this family have been terminated.",
         )
 
-    # 3. Consume this JTI atomically
+    # 3. Consume this JTI atomically (family_id stays NULL while family is active; FK references revoked_token_families)
     exp_dt = datetime.fromtimestamp(exp, tz=UTC) if exp else datetime.now(UTC)
     revoked_token_record = RevokedToken(
         token_jti=jti,
-        family_id=family_id,
+        family_id=None,
         user_id=user_id,
         expires_at=exp_dt,
     )
@@ -288,53 +326,130 @@ async def refresh_token(request: RefreshRequest, db: AsyncSession = Depends(get_
     )
 
 
-@router.post("/logout", response_model=MessageResponse, summary="Logout & Revoke Family")
+@router.post("/logout", response_model=MessageResponse, summary="Logout & Revoke Session")
 async def logout(
-    request: RevocationRequest,
     credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
+    request: RevocationRequest | None = None,
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Revoke the submitted refresh token family and caller's access token JTI.
+    Validate the authenticated access token, revoke its JTI and token family
+    (even when refresh_token is omitted), optionally validate/revoke a submitted
+    refresh token, and support all_sessions=True idempotently.
     """
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
     try:
         access_payload = decode_token(credentials.credentials)
-        access_jti = access_payload.get("jti")
         user_id_str = access_payload.get("sub")
-        user_id = UUID(user_id_str) if user_id_str else None
-        access_exp = access_payload.get("exp")
-        exp_dt = datetime.fromtimestamp(access_exp, tz=UTC) if access_exp else datetime.now(UTC)
-    except Exception:
-        access_jti = None
-        user_id = None
-        exp_dt = datetime.now(UTC)
+        if not user_id_str or access_payload.get("type") != "access":
+            raise credentials_exception
+        user_id = UUID(user_id_str)
+    except (JWTError, ValueError, TypeError):
+        raise credentials_exception
 
-    # Revoke access token JTI if present
-    if access_jti and user_id:
-        db.add(RevokedToken(
-            token_jti=access_jti,
-            user_id=user_id,
-            expires_at=exp_dt,
-        ))
+    user = (
+        await db.execute(select(User).where(User.id == user_id, User.is_active.is_(True)))
+    ).scalar_one_or_none()
+    if not user:
+        raise credentials_exception
 
-    # Revoke refresh token family if provided
-    if request.refresh_token:
+    req = request or RevocationRequest()
+    access_jti = access_payload.get("jti")
+    access_family_id = access_payload.get("family_id")
+    access_exp = access_payload.get("exp")
+    exp_dt = datetime.fromtimestamp(access_exp, tz=UTC) if access_exp else datetime.now(UTC)
+
+    revoked_families: set[str] = set()
+    newly_revoked = False
+
+    if access_family_id:
+        added = await _revoke_family_idempotent(
+            db,
+            family_id=access_family_id,
+            user_id=user.id,
+            reason="User logout",
+        )
+        revoked_families.add(access_family_id)
+        newly_revoked = newly_revoked or added
+
+    if req.refresh_token:
         try:
-            refresh_payload = decode_token(request.refresh_token)
-            family_id = refresh_payload.get("family_id")
-            sub_id = UUID(refresh_payload.get("sub"))
-            if family_id:
-                fam_check = await db.execute(
-                    select(RevokedTokenFamily).where(RevokedTokenFamily.family_id == family_id)
+            refresh_payload = decode_token(req.refresh_token)
+            if refresh_payload.get("type") != "refresh":
+                raise credentials_exception
+            sub_id = UUID(str(refresh_payload.get("sub")))
+            if sub_id != user.id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Refresh token does not belong to authenticated user.",
                 )
-                if not fam_check.scalar_one_or_none():
-                    db.add(RevokedTokenFamily(
-                        family_id=family_id,
-                        user_id=sub_id,
-                        reason="User logout",
-                    ))
-        except Exception:
-            pass
+            refresh_family_id = refresh_payload.get("family_id")
+            if not refresh_family_id:
+                raise credentials_exception
+        except HTTPException:
+            raise
+        except (JWTError, ValueError, TypeError):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid refresh token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        added = await _revoke_family_idempotent(
+            db,
+            family_id=refresh_family_id,
+            user_id=user.id,
+            reason="User logout",
+        )
+        revoked_families.add(refresh_family_id)
+        newly_revoked = newly_revoked or added
+
+    if access_jti:
+        existing_jti = (
+            await db.execute(select(RevokedToken).where(RevokedToken.token_jti == access_jti))
+        ).scalar_one_or_none()
+        if not existing_jti:
+            db.add(RevokedToken(
+                token_jti=access_jti,
+                family_id=access_family_id if access_family_id in revoked_families else None,
+                user_id=user.id,
+                expires_at=exp_dt,
+            ))
+            newly_revoked = True
+
+    if req.all_sessions:
+        cutoff_family_id = f"all-sessions-{uuid.uuid4().hex}"
+        db.add(RevokedTokenFamily(
+            family_id=cutoff_family_id,
+            user_id=user.id,
+            revoked_at=datetime.now(UTC),
+            reason="User logout (all sessions)",
+        ))
+        newly_revoked = True
+
+    if newly_revoked:
+        await record_audit_event(
+            db=db,
+            user=user,
+            action="user_logout_all_sessions" if req.all_sessions else "user_logout",
+            resource_type="auth_session",
+            resource_id=str(user.id),
+            after_state={
+                "all_sessions": bool(req.all_sessions),
+                "revoked_families_count": len(revoked_families),
+                "access_jti_revoked": bool(access_jti),
+            },
+        )
+        logger.info(
+            "user_logged_out",
+            user_id=str(user.id),
+            all_sessions=bool(req.all_sessions),
+            revoked_families_count=len(revoked_families),
+        )
 
     await db.commit()
     return MessageResponse(message="Successfully logged out and revoked session.")
@@ -353,6 +468,12 @@ async def change_password(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Current password is incorrect",
+        )
+
+    if verify_password(req.new_password, current_user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password",
         )
 
     current_user.hashed_password = hash_password(req.new_password)

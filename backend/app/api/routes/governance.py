@@ -14,7 +14,7 @@ from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.auth import get_current_user, require_role, resolve_user_tenant_id
 from app.core.database import get_db
 from app.core.policy import get_active_policy
 from app.models import (
@@ -46,7 +46,7 @@ async def check_deployment_eligibility(
     current_user: User = Depends(get_current_user),
 ):
     """Evaluates whether a tenant change complies with governance and safety policies."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ChangeRequest)
         .where(ChangeRequest.id == change_id, ChangeRequest.tenant_id == tenant_id)
@@ -101,7 +101,7 @@ async def record_approval_decision(
     Non-admin reviewers cannot approve their own created changes (separation of duties).
     Enforces two distinct approvers for High/Critical risk (score >= 30) and 1 approver for Low/Medium.
     """
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
 
     result = await db.execute(
         select(ConsequencePassport)
@@ -253,7 +253,7 @@ async def list_approvals(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     stmt = (
         select(ApprovalRecord)
         .join(ConsequencePassport, ApprovalRecord.passport_id == ConsequencePassport.id)

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.auth import get_current_user, require_role, resolve_user_tenant_id
 from app.core.database import get_db
 from app.models import ChangeRequest, SimulationScenario, TenantPlatformSetting, User, UserRole
 from app.schemas import SimulationScenarioResponse
@@ -42,7 +42,7 @@ async def compare_scenarios(
     Simulates and compares infrastructure permutations.
     Validates optional change_request_id belongs to current_user's tenant.
     """
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     if current_user.role == UserRole.ENGINEER:
         pref = (
             await db.execute(
@@ -87,6 +87,7 @@ async def compare_scenarios(
     if req.persist:
         scenario = SimulationScenario(
             id=uuid.uuid4(),
+            tenant_id=tenant_id,
             change_request_id=req.change_request_id,
             created_by_id=current_user.id,
             name=req.name or "Compute Permutation Analysis",
@@ -109,13 +110,8 @@ async def list_simulation_history(
     current_user: User = Depends(get_current_user),
 ):
     """Retrieves persisted simulation scenario records scoped strictly to caller's tenant."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
-    query = (
-        select(SimulationScenario)
-        .outerjoin(User, SimulationScenario.created_by_id == User.id)
-        .outerjoin(ChangeRequest, SimulationScenario.change_request_id == ChangeRequest.id)
-        .where((User.tenant_id == tenant_id) | (ChangeRequest.tenant_id == tenant_id))
-    )
+    tenant_id = resolve_user_tenant_id(current_user)
+    query = select(SimulationScenario).where(SimulationScenario.tenant_id == tenant_id)
     if change_request_id:
         query = query.where(SimulationScenario.change_request_id == change_request_id)
     result = await db.execute(query.order_by(SimulationScenario.created_at.desc()).limit(50))

@@ -22,6 +22,18 @@ def validate_email_address(v: str) -> str:
     return v
 
 
+def validate_password_complexity(v: str) -> str:
+    if len(v) < 8:
+        raise ValueError("Password must be at least 8 characters long")
+    if not any(c.isupper() for c in v):
+        raise ValueError("Password must include at least one uppercase letter")
+    if not any(c.islower() for c in v):
+        raise ValueError("Password must include at least one lowercase letter")
+    if not any(c.isdigit() for c in v):
+        raise ValueError("Password must include at least one digit")
+    return v
+
+
 # ─────────────────────────────────────────────
 # Common Schemas
 # ─────────────────────────────────────────────
@@ -93,6 +105,11 @@ class PasswordChangeRequest(BaseModel):
     current_password: str
     new_password: str = Field(min_length=8, max_length=100)
 
+    @field_validator("new_password")
+    @classmethod
+    def check_new_password_complexity(cls, v: str) -> str:
+        return validate_password_complexity(v)
+
 
 # ─────────────────────────────────────────────
 # User Schemas
@@ -111,6 +128,11 @@ class UserBase(BaseModel):
 class UserCreate(UserBase):
     password: str = Field(min_length=8, max_length=100)
     role: str = "viewer"
+
+    @field_validator("password")
+    @classmethod
+    def check_password_complexity(cls, v: str) -> str:
+        return validate_password_complexity(v)
 
 
 class UserUpdate(BaseModel):

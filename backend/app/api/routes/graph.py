@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import get_current_user
+from app.api.routes.auth import get_current_user, resolve_user_tenant_id
 from app.core.database import get_db
 from app.models import ChangeRequest, User
 
@@ -24,7 +24,7 @@ async def get_topology(
     current_user: User = Depends(get_current_user),
 ):
     """Returns real dependency graph topology for the specified or most recent tenant Change Request."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
 
     stmt = (
         select(ChangeRequest)

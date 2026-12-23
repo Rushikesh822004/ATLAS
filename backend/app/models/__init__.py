@@ -36,6 +36,7 @@ from app.core.database import Base
 
 UUID_TYPE = Uuid(as_uuid=True).with_variant(postgresql.UUID(as_uuid=True), "postgresql")
 JSON_TYPE = JSON().with_variant(postgresql.JSONB, "postgresql")
+ORPHANED_TENANT_ID = "__orphaned__"
 
 
 # ─────────────────────────────────────────────
@@ -379,6 +380,9 @@ class RiskFinding(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class SimulationScenario(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "simulation_scenarios"
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=ORPHANED_TENANT_ID, index=True
+    )
     change_request_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID_TYPE, ForeignKey("change_requests.id", ondelete="SET NULL"), nullable=True
     )
@@ -402,6 +406,9 @@ class SimulationScenario(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class ChaosExperiment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "chaos_experiments"
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=ORPHANED_TENANT_ID, index=True
+    )
     change_request_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID_TYPE, ForeignKey("change_requests.id", ondelete="SET NULL"), nullable=True
     )
@@ -431,6 +438,9 @@ class ChaosExperiment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class RecoveryObjective(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "recovery_objectives"
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=ORPHANED_TENANT_ID, index=True
+    )
     owner_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID_TYPE, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -468,6 +478,9 @@ class RecoveryEvidence(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class ResilienceDebt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "resilience_debt"
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=ORPHANED_TENANT_ID, index=True
+    )
     change_request_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID_TYPE, ForeignKey("change_requests.id", ondelete="SET NULL"), nullable=True
     )
@@ -513,6 +526,9 @@ class CostObservation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class SecurityFinding(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "security_findings"
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=ORPHANED_TENANT_ID, index=True
+    )
     change_request_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID_TYPE, ForeignKey("change_requests.id", ondelete="SET NULL"), nullable=True
     )
@@ -587,6 +603,9 @@ class ApprovalRecord(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class AuditEvent(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "audit_events"
 
+    tenant_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=ORPHANED_TENANT_ID, index=True
+    )
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID_TYPE, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -625,6 +644,7 @@ class AWSConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     account_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     role_arn: Mapped[str | None] = mapped_column(String(512), nullable=True)
     external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    external_id_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     region: Mapped[str] = mapped_column(String(50), nullable=False, default="us-east-1")
     connection_mode: Mapped[str] = mapped_column(String(50), nullable=False, default="sts_assume_role")
     status: Mapped[str] = mapped_column(String(40), nullable=False, default="not_connected")

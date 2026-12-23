@@ -46,6 +46,38 @@ def is_throttling_error(exc: Exception) -> bool:
     return any(tok in msg for tok in ("Throttling", "RequestLimitExceeded", "TooManyRequestsException"))
 
 
+def sanitize_aws_error(exc: Exception, prefix: str = "AWS operation failed") -> str:
+    """
+    Sanitize AWS SDK exceptions before storing in DB or returning to API clients.
+    Preserves diagnostic error codes while redacting account IDs, ARNs, ExternalIds,
+    and organization/SCP policy details.
+    """
+    err_code: str | None = None
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        err_obj = response.get("Error")
+        if isinstance(err_obj, dict) and err_obj.get("Code"):
+            err_code = str(err_obj["Code"])
+
+    raw = str(exc)
+    if not err_code:
+        code_match = re.search(r"\b(AccessDenied|InvalidClientTokenId|ExpiredToken|MalformedPolicyDocument|ValidationError|UnauthorizedOperation|OptInRequired|Throttling|RequestLimitExceeded)\b", raw)
+        if code_match:
+            err_code = code_match.group(1)
+
+    sanitized = re.sub(r"arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:\d{12}:[^\s\"',)]+", "<arn-redacted>", raw)
+    sanitized = re.sub(r"\b\d{12}\b", "<account-redacted>", sanitized)
+    sanitized = re.sub(r"(?i)external[_ ]?id\s*[:=]\s*[^\s,;\"']+", "external_id=<redacted>", sanitized)
+    sanitized = re.sub(r"(?i)with an explicit deny in [^.]+", "blocked by IAM/organization policy", sanitized)
+    sanitized = re.sub(r"(?i)(organization|service control|session|resource-based) policy[^.]*", "IAM/organization policy", sanitized)
+
+    if len(sanitized) > 240:
+        sanitized = sanitized[:237] + "..."
+
+    code_label = f" ({err_code})" if err_code else ""
+    return f"{prefix}{code_label}: {sanitized}"
+
+
 def retry_on_throttle(fn, max_attempts: int = 3, base_delay: float = 0.2):
     for attempt in range(max_attempts):
         try:
@@ -166,12 +198,13 @@ class AWSClientFactory:
                 reason=str(exc),
             )
         except Exception as exc:
-            logger.warning("aws_sts_validation_failed", mode=connection_mode, region=clean_region, error=str(exc))
+            sanitized_reason = sanitize_aws_error(exc, prefix="AWS STS validation failed")
+            logger.warning("aws_sts_validation_failed", mode=connection_mode, region=clean_region, error=sanitized_reason)
             return AWSConnectionValidationResult(
                 connected=False,
                 status="error",
                 connection_mode=connection_mode,
                 region=clean_region,
-                reason=f"AWS STS validation failed: {exc}",
+                reason=sanitized_reason,
             )
 

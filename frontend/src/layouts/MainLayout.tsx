@@ -40,8 +40,8 @@ export function MainLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const visibleNavItems = getVisibleNavItems(user?.role)
 
-  const handleLogout = () => {
-    logout()
+  const handleLogout = async () => {
+    await logout()
     navigate('/login')
   }
 
@@ -149,6 +149,7 @@ export function MainLayout() {
               onClick={handleLogout}
               className="p-1 rounded hover:bg-gray-700 text-gray-500 hover:text-red-400 transition-colors"
               title="Sign out"
+              data-testid="btn-logout"
             >
               <LogOut className="w-3.5 h-3.5" />
             </button>

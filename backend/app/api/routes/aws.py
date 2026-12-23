@@ -13,9 +13,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.auth import get_current_user, require_role, resolve_user_tenant_id
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.encryption import encrypt_secret, resolve_aws_external_id
 from app.models import AWSConnection, InfrastructureResource, InfrastructureSnapshot, User
 from app.services.audit import record_audit_event
 from app.services.aws.client_factory import AWSClientFactory, validate_role_arn
@@ -53,7 +54,7 @@ def _serialize_conn(conn: AWSConnection) -> dict:
         "name": conn.name,
         "account_id": conn.account_id,
         "role_arn": conn.role_arn,
-        "has_external_id": bool(conn.external_id),
+        "has_external_id": bool(conn.external_id_encrypted or conn.external_id),
         "region": conn.region,
         "connection_mode": conn.connection_mode,
         "status": conn.status,
@@ -101,7 +102,7 @@ async def list_aws_connections(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     res = await db.execute(
         select(AWSConnection)
         .where(AWSConnection.tenant_id == tenant_id)
@@ -135,13 +136,14 @@ async def create_aws_connection(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
 
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     conn = AWSConnection(
         tenant_id=tenant_id,
         created_by_id=current_user.id,
         name=payload.name.strip(),
         role_arn=cleaned_arn,
-        external_id=payload.external_id.strip() if payload.external_id else None,
+        external_id=None,
+        external_id_encrypted=encrypt_secret(payload.external_id),
         region=payload.region.strip() or "us-east-1",
         connection_mode=payload.connection_mode,
         status="not_connected",
@@ -168,7 +170,7 @@ async def validate_aws_connection(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     res = await db.execute(
         select(AWSConnection).where(AWSConnection.id == conn_id, AWSConnection.tenant_id == tenant_id)
     )
@@ -183,7 +185,7 @@ async def validate_aws_connection(
         region=conn.region,
         connection_mode=conn.connection_mode,
         role_arn=conn.role_arn,
-        external_id=conn.external_id,
+        external_id=resolve_aws_external_id(conn),
     )
 
     conn.status = check.status
@@ -219,7 +221,7 @@ async def discover_from_aws_connection(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     res = await db.execute(
         select(AWSConnection).where(AWSConnection.id == conn_id, AWSConnection.tenant_id == tenant_id)
     )
@@ -234,7 +236,7 @@ async def discover_from_aws_connection(
         region=conn.region,
         connection_mode=conn.connection_mode,
         role_arn=conn.role_arn,
-        external_id=conn.external_id,
+        external_id=resolve_aws_external_id(conn),
     )
     if not check.connected or check.session is None:
         conn.status = check.status
@@ -316,7 +318,7 @@ async def get_connection_cloudwatch_metrics(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     res = await db.execute(
         select(AWSConnection).where(AWSConnection.id == conn_id, AWSConnection.tenant_id == tenant_id)
     )
@@ -331,7 +333,7 @@ async def get_connection_cloudwatch_metrics(
         region=conn.region,
         connection_mode=conn.connection_mode,
         role_arn=conn.role_arn,
-        external_id=conn.external_id,
+        external_id=resolve_aws_external_id(conn),
     )
     target_account = check.account_id or conn.account_id
     snap = await match_tenant_aws_snapshot(
@@ -384,7 +386,7 @@ async def delete_aws_connection(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     res = await db.execute(
         select(AWSConnection).where(AWSConnection.id == conn_id, AWSConnection.tenant_id == tenant_id)
     )

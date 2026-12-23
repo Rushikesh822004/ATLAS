@@ -45,31 +45,120 @@ import type {
 const BASE_URL = (import.meta as unknown as { env: Record<string, string> }).env?.VITE_API_URL || '';
 const API_PREFIX = '/api/v1';
 
-const client: AxiosInstance = axios.create({
+export const ACCESS_TOKEN_KEY = 'atlas_access_token';
+export const REFRESH_TOKEN_KEY = 'atlas_refresh_token';
+export const AUTH_STORE_KEY = 'atlas-auth';
+
+export function getStoredAccessToken(): string | null {
+  return localStorage.getItem(ACCESS_TOKEN_KEY);
+}
+
+export function getStoredRefreshToken(): string | null {
+  return localStorage.getItem(REFRESH_TOKEN_KEY);
+}
+
+export function setStoredTokens(accessToken: string, refreshToken: string): void {
+  localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
+  localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+}
+
+export function clearStoredAuth(): void {
+  localStorage.removeItem(ACCESS_TOKEN_KEY);
+  localStorage.removeItem(REFRESH_TOKEN_KEY);
+  localStorage.removeItem(AUTH_STORE_KEY);
+}
+
+type AuthLifecycleHandlers = {
+  onTokensUpdated?: (tokens: TokenResponse) => void;
+  onSessionCleared?: () => void;
+};
+
+let lifecycleHandlers: AuthLifecycleHandlers = {};
+
+export function registerAuthLifecycleHandlers(handlers: AuthLifecycleHandlers): void {
+  lifecycleHandlers = handlers;
+}
+
+export const client: AxiosInstance = axios.create({
   baseURL: `${BASE_URL}${API_PREFIX}`,
   headers: { 'Content-Type': 'application/json' },
   timeout: 30000,
 });
 
 client.interceptors.request.use((config) => {
-  const token = localStorage.getItem('atlas_access_token');
+  const token = getStoredAccessToken();
   if (token) {
+    config.headers = config.headers || {};
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
 
+let refreshPromise: Promise<TokenResponse> | null = null;
+
+function isAuthLifecycleBypassUrl(url?: string): boolean {
+  if (!url) return false;
+  return url.includes('/auth/login') || url.includes('/auth/refresh') || url.includes('/auth/logout');
+}
+
+function redirectToLoginIfNeeded(): void {
+  if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+    window.location.href = '/login';
+  }
+}
+
 client.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
-    if (error.response?.status === 401) {
-      localStorage.removeItem('atlas_access_token');
-      localStorage.removeItem('atlas_refresh_token');
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
-      }
+    const originalRequest = error.config as (typeof error.config & { _retry?: boolean }) | undefined;
+    if (error.response?.status !== 401 || !originalRequest) {
+      return Promise.reject(error);
     }
-    return Promise.reject(error);
+
+    // Never recursively refresh /auth/login, /auth/refresh, or /auth/logout, and never retry twice
+    if (isAuthLifecycleBypassUrl(originalRequest.url) || originalRequest._retry) {
+      if (originalRequest._retry || originalRequest.url?.includes('/auth/refresh')) {
+        lifecycleHandlers.onSessionCleared?.();
+        clearStoredAuth();
+        redirectToLoginIfNeeded();
+      }
+      return Promise.reject(error);
+    }
+
+    const currentRefreshToken = getStoredRefreshToken();
+    if (!currentRefreshToken) {
+      lifecycleHandlers.onSessionCleared?.();
+      clearStoredAuth();
+      redirectToLoginIfNeeded();
+      return Promise.reject(error);
+    }
+
+    originalRequest._retry = true;
+
+    try {
+      if (!refreshPromise) {
+        refreshPromise = authApi
+          .refresh(currentRefreshToken)
+          .then((tokens) => {
+            setStoredTokens(tokens.access_token, tokens.refresh_token);
+            lifecycleHandlers.onTokensUpdated?.(tokens);
+            return tokens;
+          })
+          .finally(() => {
+            refreshPromise = null;
+          });
+      }
+
+      const tokens = await refreshPromise;
+      originalRequest.headers = originalRequest.headers || {};
+      originalRequest.headers.Authorization = `Bearer ${tokens.access_token}`;
+      return client(originalRequest);
+    } catch (refreshError) {
+      lifecycleHandlers.onSessionCleared?.();
+      clearStoredAuth();
+      redirectToLoginIfNeeded();
+      return Promise.reject(refreshError);
+    }
   }
 );
 

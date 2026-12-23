@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.auth import get_current_user, require_role, resolve_user_tenant_id
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.logging import get_logger
@@ -437,7 +437,7 @@ async def list_snapshots(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(InfrastructureSnapshot)
         .where(InfrastructureSnapshot.tenant_id == tenant_id)
@@ -482,7 +482,7 @@ async def trigger_snapshot(
             detail=check.reason or "AWS Cloud Discovery unavailable.",
         )
 
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     collector = AWSDiscoveryService()
     outcome = await asyncio.to_thread(
         collector.collect_into_memory,
@@ -520,7 +520,7 @@ async def list_resources(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(InfrastructureSnapshot).where(
             InfrastructureSnapshot.id == snapshot_id,
@@ -550,7 +550,7 @@ async def get_snapshot_topology(
     Constructs and returns infrastructure dependency graph for the specified snapshot.
     Derives explicit configuration references and inferred architectural relationships.
     """
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(InfrastructureSnapshot).where(
             InfrastructureSnapshot.id == snapshot_id,

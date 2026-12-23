@@ -12,8 +12,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.auth import get_current_user
+from app.api.routes.auth import get_current_user, resolve_user_tenant_id
 from app.core.database import get_db
+from app.core.encryption import resolve_aws_external_id
 from app.models import AWSConnection, ChangeRequest, User
 from app.services.aws.client_factory import AWSClientFactory
 from app.services.cost.cost_engine import REGION_COST_MULTIPLIERS, CostIntelligenceEngine
@@ -41,7 +42,7 @@ async def _resolve_tenant_aws_session(db: AsyncSession, tenant_id: str, region: 
             region=preferred.region,
             connection_mode=preferred.connection_mode,
             role_arn=preferred.role_arn,
-            external_id=preferred.external_id,
+            external_id=resolve_aws_external_id(preferred),
         )
         return check.session if (check.connected and check.session is not None) else None
     except Exception:
@@ -59,7 +60,7 @@ async def cost_summary(
     Returns estimated monthly & hourly cloud expenditure for the selected or latest change
     within the caller's tenant.
     """
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     engine = CostIntelligenceEngine(pricing_api_provider=_shared_pricing_api_provider)
 
     stmt = select(ChangeRequest).where(
@@ -144,7 +145,7 @@ async def change_cost_analysis(
     current_user: User = Depends(get_current_user),
 ):
     """Computes line-item monthly & hourly cost variance for a specific tenant Change Request."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ChangeRequest).where(
             ChangeRequest.id == change_id,
@@ -213,7 +214,7 @@ async def get_actual_aws_billing(
     Returns actual 30-day AWS Cost Explorer spending if a validated AWS connection is active.
     Otherwise returns explicit NOT CONNECTED status and never substitutes simulated numbers.
     """
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     stmt = select(AWSConnection).where(AWSConnection.tenant_id == tenant_id)
     if connection_id:
         stmt = stmt.where(AWSConnection.id == connection_id)
@@ -230,7 +231,7 @@ async def get_actual_aws_billing(
         region=conn.region,
         connection_mode=conn.connection_mode,
         role_arn=conn.role_arn,
-        external_id=conn.external_id,
+        external_id=resolve_aws_external_id(conn),
     )
     if not check.connected or check.session is None:
         return AWSCostExplorerProvider().fetch_last_30_days(None)

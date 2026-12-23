@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import require_role
+from app.api.routes.auth import require_role, resolve_user_tenant_id
 from app.core.database import get_db
 from app.core.policy import get_active_policy
 from app.models import (
@@ -59,7 +59,7 @@ async def evaluate_ci_gate(
             detail=f"Invalid Terraform Plan JSON: {exc}",
         )
 
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     existing_stmt = select(ChangeRequest).where(
         ChangeRequest.tenant_id == tenant_id,
         ChangeRequest.created_by_id == current_user.id,

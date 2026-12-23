@@ -402,6 +402,7 @@ def test_passport_signing_key_configuration():
         SECRET_KEY="jwt-secret-distinct-production-key-32-chars",
         ATLAS_PASSPORT_SECRET_KEY="passport-hmac-dedicated-secret-32-chars",
         ATLAS_IDEMPOTENCY_SECRET="idempotency-dedicated-prod-key-32-chars",
+        ATLAS_DATA_ENCRYPTION_KEY="cHJvZC1kYXRhLWVuYy1rZXktMzJieXRlcy0wMDAwMDE=",
     )
     assert cfg_explicit.passport_key == "passport-hmac-dedicated-secret-32-chars"
     assert cfg_explicit.passport_key != cfg_explicit.SECRET_KEY
@@ -421,6 +422,7 @@ def test_passport_signing_key_configuration():
             ENVIRONMENT="production",
             SECRET_KEY="jwt-prod-secret-key-32-characters-long",
             ATLAS_IDEMPOTENCY_SECRET="idempotency-dedicated-prod-key-32-chars",
+            ATLAS_DATA_ENCRYPTION_KEY="cHJvZC1kYXRhLWVuYy1rZXktMzJieXRlcy0wMDAwMDE=",
             ATLAS_PASSPORT_SECRET_KEY=None,
             PASSPORT_SIGNING_KEY=None,
         )

@@ -119,6 +119,7 @@ async def test_governance_conditional_and_dashboard_live_aws_findings():
             s.add_all([
                 SecurityFinding(
                     id=uuid4(),
+                    tenant_id="tenant-p3-a",
                     change_request_id=None,
                     check_id="AWS-SEC-002",
                     title="Tenant A Live IAM Wildcard",
@@ -130,6 +131,7 @@ async def test_governance_conditional_and_dashboard_live_aws_findings():
                 ),
                 SecurityFinding(
                     id=uuid4(),
+                    tenant_id="tenant-p3-b",
                     change_request_id=None,
                     check_id="AWS-SEC-002",
                     title="Tenant B Live IAM Wildcard",

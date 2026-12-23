@@ -16,6 +16,7 @@ DEFAULT_DB_PATH = (ROOT_DIR / "data" / "atlas_persistent.db").as_posix()
 DEFAULT_DEV_SECRET_KEY = "atlas-dev-secret-key-CHANGE-IN-PRODUCTION-at-least-32-chars"
 DEFAULT_DEV_IDEMPOTENCY_SECRET = "atlas-dev-idempotency-secret-change-in-prod-32-chars"
 DEFAULT_DEV_PASSPORT_KEY = "atlas-dev-passport-signing-key-CHANGE-IN-PRODUCTION-v1"
+DEFAULT_DEV_DATA_ENCRYPTION_KEY = "YXRsYXMtZGV2LWZlcm5ldC1rZXktMzItYnl0ZXMtMDE="
 
 
 class Settings(BaseSettings):
@@ -51,6 +52,9 @@ class Settings(BaseSettings):
     ATLAS_IDEMPOTENCY_SECRET: str = DEFAULT_DEV_IDEMPOTENCY_SECRET
     ATLAS_IDEMPOTENCY_KEY_VERSION: str = "v1"
     ATLAS_IDEMPOTENCY_KEY_RING: str = "{}"
+
+    # ── Data Encryption Key (Independent Fernet Key for AWS External IDs) ────
+    ATLAS_DATA_ENCRYPTION_KEY: str | None = None
 
     # ── Chaos Target Allowlist ───────────────────────────────────────────────
     ATLAS_CHAOS_ALLOWED_TARGETS: str = "mock-sandbox-*,atlas-isolated-test-*,staging-*"
@@ -95,9 +99,10 @@ class Settings(BaseSettings):
     def llm_enabled(self) -> bool:
         return self.LLM_PROVIDER != "none" and bool(self.LLM_API_KEY)
 
-    # ── Rate Limiting ─────────────────────────────────────────────────────────
+    # ── Rate Limiting & Observability ─────────────────────────────────────────
     RATE_LIMIT_PER_MINUTE: int = 60
     RATE_LIMIT_BURST: int = 10
+    ATLAS_METRICS_TOKEN: str | None = None
 
     # ── File Upload ───────────────────────────────────────────────────────────
     MAX_UPLOAD_SIZE_MB: int = 10
@@ -130,9 +135,45 @@ class Settings(BaseSettings):
             )
         return DEFAULT_DEV_PASSPORT_KEY
 
+    @property
+    def data_encryption_key(self) -> str:
+        """
+        Resolve dedicated Fernet encryption key for sensitive DB fields (e.g. AWS External ID).
+        Never reuses JWT, Idempotency, or Passport secrets.
+        """
+        from cryptography.fernet import Fernet
+
+        is_prod = self.ENVIRONMENT.strip().lower() == "production"
+        candidate = (self.ATLAS_DATA_ENCRYPTION_KEY or "").strip()
+        if candidate:
+            try:
+                Fernet(candidate.encode("utf-8"))
+            except Exception as exc:
+                raise ValueError(
+                    "ATLAS_DATA_ENCRYPTION_KEY must be a valid 32-byte URL-safe base64 Fernet key."
+                ) from exc
+            if is_prod and candidate in {
+                self.SECRET_KEY.strip(),
+                self.ATLAS_IDEMPOTENCY_SECRET.strip(),
+                self.passport_key.strip(),
+            }:
+                raise ValueError(
+                    "ATLAS_DATA_ENCRYPTION_KEY must be distinct from all other secrets in production."
+                )
+            return candidate
+        if is_prod:
+            raise ValueError(
+                "ATLAS_DATA_ENCRYPTION_KEY must be explicitly configured in production."
+            )
+        return DEFAULT_DEV_DATA_ENCRYPTION_KEY
+
     @model_validator(mode="after")
     def validate_production_security(self) -> Settings:
         """Fail closed in production if debug mode, dev defaults, short secrets, or key reuse occur."""
+        # Always validate ATLAS_DATA_ENCRYPTION_KEY format at startup if explicitly provided
+        if (self.ATLAS_DATA_ENCRYPTION_KEY or "").strip():
+            _ = self.data_encryption_key
+
         if self.ENVIRONMENT.strip().lower() != "production":
             return self
 
@@ -157,10 +198,17 @@ class Settings(BaseSettings):
         if len(pass_key) < 32:
             raise ValueError("ATLAS_PASSPORT_SECRET_KEY must be at least 32 characters in production.")
 
-        if len({jwt_key, idem_key, pass_key}) != 3:
+        enc_key = self.data_encryption_key.strip()
+        if enc_key == DEFAULT_DEV_DATA_ENCRYPTION_KEY:
+            raise ValueError("ATLAS_DATA_ENCRYPTION_KEY must not use a development default in production.")
+
+        if len({jwt_key, idem_key, pass_key, enc_key}) != 4:
             raise ValueError(
-                "SECRET_KEY, ATLAS_IDEMPOTENCY_SECRET, and ATLAS_PASSPORT_SECRET_KEY must be distinct in production."
+                "SECRET_KEY, ATLAS_IDEMPOTENCY_SECRET, ATLAS_PASSPORT_SECRET_KEY, and ATLAS_DATA_ENCRYPTION_KEY must be distinct in production."
             )
+
+        if any(origin == "*" for origin in self.cors_origins_list):
+            raise ValueError("Wildcard CORS origin '*' is not permitted in production.")
 
         return self
 

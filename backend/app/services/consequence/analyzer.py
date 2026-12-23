@@ -286,6 +286,7 @@ class ConsequenceAnalyzer:
 
         for sf in security_findings:
             self.db.add(SecurityFinding(
+                tenant_id=change.tenant_id,
                 change_request_id=change.id,
                 check_id=sf["check_id"],
                 title=sf["title"],
@@ -298,6 +299,7 @@ class ConsequenceAnalyzer:
 
         for di in debt_items:
             self.db.add(ResilienceDebt(
+                tenant_id=change.tenant_id,
                 change_request_id=change.id,
                 title=di["title"],
                 description=di["description"],

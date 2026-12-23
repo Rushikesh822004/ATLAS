@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.auth import get_current_user, require_role, resolve_user_tenant_id
 from app.core.database import get_db
 from app.models import (
     ChangeAssessment,
@@ -42,7 +42,7 @@ async def list_passports(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ConsequencePassport)
         .join(ChangeRequest, ConsequencePassport.change_request_id == ChangeRequest.id)
@@ -59,7 +59,7 @@ async def get_passport(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ConsequencePassport)
         .join(ChangeRequest, ConsequencePassport.change_request_id == ChangeRequest.id)
@@ -91,7 +91,7 @@ async def download_passport_pdf(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ConsequencePassport)
         .join(ChangeRequest, ConsequencePassport.change_request_id == ChangeRequest.id)
@@ -118,7 +118,7 @@ async def generate_passport(
     current_user: User = Depends(require_role("admin")),
 ):
     """Generates a cryptographically signed Cloud Consequence Passport linking all stage evidence."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ChangeRequest)
         .where(ChangeRequest.id == change_id, ChangeRequest.tenant_id == tenant_id)
@@ -227,7 +227,7 @@ async def verify_passport(
     current_user: User = Depends(get_current_user),
 ):
     """Validate stored Passport content against canonical SHA-256 and HMAC signature within caller's tenant."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ConsequencePassport)
         .join(ChangeRequest, ConsequencePassport.change_request_id == ChangeRequest.id)
@@ -264,7 +264,7 @@ async def verify_tamper_demonstration(
     Re-verifies an altered copy of the Passport payload (in-memory only, DB untouched)
     against the original stored content_hash and HMAC signature to demonstrate tamper failure.
     """
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ConsequencePassport)
         .join(ChangeRequest, ConsequencePassport.change_request_id == ChangeRequest.id)

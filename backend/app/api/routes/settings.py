@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.auth import get_current_user, require_role, resolve_user_tenant_id
 from app.core.database import get_db
 from app.core.policy import get_active_policy
 from app.models import TenantPlatformSetting, User
@@ -33,7 +33,7 @@ async def get_platform_settings(
     current_user: User = Depends(get_current_user),
 ):
     """Return current tenant platform settings and authoritative governance policy."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     res = await db.execute(
         select(TenantPlatformSetting).where(TenantPlatformSetting.tenant_id == tenant_id)
     )
@@ -62,7 +62,7 @@ async def update_platform_settings(
             detail=f"Unsupported AWS reference region '{payload.default_region}'.",
         )
 
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     res = await db.execute(
         select(TenantPlatformSetting).where(TenantPlatformSetting.tenant_id == tenant_id)
     )

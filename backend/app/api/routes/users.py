@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.auth import require_role
+from app.api.routes.auth import require_role, resolve_user_tenant_id
 from app.core.database import get_db
 from app.core.security import hash_password
 from app.models import User, UserRole
@@ -26,7 +26,7 @@ async def list_users(
     current_user: User = Depends(require_role("admin")),
 ):
     """List all users in the caller's tenant. Restricted to Admin role."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(User)
         .where(User.tenant_id == tenant_id)
@@ -54,7 +54,7 @@ async def create_user(
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
 
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     user = User(
         tenant_id=tenant_id,
         email=user_in.email,
@@ -83,7 +83,7 @@ async def get_user(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(select(User).where(User.id == user_id, User.tenant_id == tenant_id))
     user = result.scalar_one_or_none()
     if not user:
@@ -99,7 +99,7 @@ async def update_user(
     current_user: User = Depends(require_role("admin")),
 ):
     """Update a tenant user's role, display name, or active state. Prevents Admin self-demotion."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(select(User).where(User.id == user_id, User.tenant_id == tenant_id))
     user = result.scalar_one_or_none()
     if not user:

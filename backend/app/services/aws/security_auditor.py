@@ -179,12 +179,15 @@ class AWSSecurityAuditor:
     ) -> int:
         """Persist new live AWS findings while skipping already-open duplicate (check_id, resource) entries."""
         existing_res = await db.execute(
-            select(SecurityFinding).where(SecurityFinding.is_resolved.is_(False))
+            select(SecurityFinding).where(
+                SecurityFinding.tenant_id == tenant_id,
+                SecurityFinding.is_resolved.is_(False),
+            )
         )
         existing_keys: set[tuple[str, str]] = set()
         for ef in existing_res.scalars().all():
             ev = ef.evidence if isinstance(ef.evidence, dict) else {}
-            if ev.get("tenant_id") != tenant_id or ev.get("detection_source") != "aws_live_config":
+            if ev.get("detection_source") != "aws_live_config":
                 continue
             for res_id in (ef.affected_resources or []):
                 existing_keys.add((ef.check_id, str(res_id)))
@@ -197,6 +200,7 @@ class AWSSecurityAuditor:
                 continue
             existing_keys.add(key)
             db.add(SecurityFinding(
+                tenant_id=tenant_id,
                 change_request_id=None,
                 check_id=f["check_id"],
                 title=f["title"],

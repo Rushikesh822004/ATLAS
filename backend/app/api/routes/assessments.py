@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import get_current_user
+from app.api.routes.auth import get_current_user, resolve_user_tenant_id
 from app.core.database import get_db
 from app.models import ChangeAssessment, ChangeRequest, User
 
@@ -23,7 +23,7 @@ async def get_assessment(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ChangeAssessment)
         .join(ChangeRequest, ChangeAssessment.change_request_id == ChangeRequest.id)

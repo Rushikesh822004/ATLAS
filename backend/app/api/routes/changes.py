@@ -9,12 +9,12 @@ import json
 import uuid
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.auth import get_current_user, require_role, resolve_user_tenant_id
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.logging import get_logger
@@ -41,7 +41,7 @@ async def list_changes(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ChangeRequest)
         .where(ChangeRequest.tenant_id == tenant_id, ChangeRequest.is_active_revision.is_(True))
@@ -76,7 +76,7 @@ async def create_change(
             detail=f"Failed to parse Terraform plan JSON: {str(exc)}",
         )
 
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
 
     # Dual-Digest Idempotency Check
     existing_stmt = select(ChangeRequest).where(
@@ -156,6 +156,7 @@ async def create_change(
 
 @router.post("/upload", response_model=ChangeRequestResponse, status_code=status.HTTP_201_CREATED, summary="Upload Terraform Plan File")
 async def upload_plan(
+    request: Request,
     title: str,
     file: UploadFile = File(...),
     force_reanalysis: bool | None = False,
@@ -169,10 +170,35 @@ async def upload_plan(
             detail="Only Terraform plan '.json' files are accepted (export using `terraform show -json tfplan > tfplan.json`).",
         )
 
-    content = await file.read()
+    allowed_content_types = {"application/json", "text/json", "text/plain", "application/octet-stream"}
+    raw_ct = (file.content_type or "").split(";")[0].strip().lower()
+    if raw_ct and raw_ct not in allowed_content_types:
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported upload content type '{raw_ct}'. Expected application/json.",
+        )
+
     max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
-    if len(content) > max_bytes:
-        raise HTTPException(status_code=413, detail=f"File too large. Maximum: {settings.MAX_UPLOAD_SIZE_MB}MB")
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > max_bytes:
+                raise HTTPException(status_code=413, detail=f"File too large. Maximum: {settings.MAX_UPLOAD_SIZE_MB}MB")
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    chunk_size = 65536
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > max_bytes:
+            raise HTTPException(status_code=413, detail=f"File too large. Maximum: {settings.MAX_UPLOAD_SIZE_MB}MB")
+        chunks.append(chunk)
+    content = b"".join(chunks)
 
     try:
         plan_json = json.loads(content)
@@ -192,7 +218,7 @@ async def get_change(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     result = await db.execute(
         select(ChangeRequest)
         .where(ChangeRequest.id == change_id, ChangeRequest.tenant_id == tenant_id)

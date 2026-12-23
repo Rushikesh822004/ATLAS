@@ -4,7 +4,14 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { User } from '@/types';
-import { authApi } from '@/services/api';
+import {
+  authApi,
+  clearStoredAuth,
+  getStoredAccessToken,
+  getStoredRefreshToken,
+  registerAuthLifecycleHandlers,
+  setStoredTokens,
+} from '@/services/api';
 
 interface AuthState {
   user: User | null;
@@ -13,7 +20,7 @@ interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   loadUser: () => Promise<void>;
 }
 
@@ -30,8 +37,7 @@ export const useAuthStore = create<AuthState>()(
         set({ isLoading: true });
         try {
           const tokens = await authApi.login(email, password);
-          localStorage.setItem('atlas_access_token', tokens.access_token);
-          localStorage.setItem('atlas_refresh_token', tokens.refresh_token);
+          setStoredTokens(tokens.access_token, tokens.refresh_token);
           set({
             accessToken: tokens.access_token,
             refreshToken: tokens.refresh_token,
@@ -45,31 +51,66 @@ export const useAuthStore = create<AuthState>()(
         }
       },
 
-      logout: () => {
-        localStorage.removeItem('atlas_access_token');
-        localStorage.removeItem('atlas_refresh_token');
-        set({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false });
+      logout: async () => {
+        const refreshToken = getStoredRefreshToken() || get().refreshToken || undefined;
+        const accessToken = getStoredAccessToken() || get().accessToken;
+        try {
+          if (accessToken) {
+            await authApi.logout(refreshToken);
+          }
+        } catch {
+          // Complete local logout even when backend is unavailable
+        } finally {
+          set({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false });
+          clearStoredAuth();
+        }
       },
 
       loadUser: async () => {
-        const token = localStorage.getItem('atlas_access_token');
-        if (!token) return;
+        const token = getStoredAccessToken();
+        if (!token) {
+          set({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false });
+          clearStoredAuth();
+          return;
+        }
         try {
           const user = await authApi.me();
-          set({ user, isAuthenticated: true, accessToken: token });
+          set({
+            user,
+            isAuthenticated: true,
+            accessToken: getStoredAccessToken(),
+            refreshToken: getStoredRefreshToken(),
+          });
         } catch {
-          get().logout();
+          set({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false });
+          clearStoredAuth();
         }
       },
     }),
     {
       name: 'atlas-auth',
       partialize: (state) => ({
-        accessToken: state.accessToken,
-        refreshToken: state.refreshToken,
         isAuthenticated: state.isAuthenticated,
       }),
     }
   )
 );
+
+registerAuthLifecycleHandlers({
+  onTokensUpdated: (tokens) => {
+    useAuthStore.setState({
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      isAuthenticated: true,
+    });
+  },
+  onSessionCleared: () => {
+    useAuthStore.setState({
+      user: null,
+      accessToken: null,
+      refreshToken: null,
+      isAuthenticated: false,
+    });
+  },
+});
 

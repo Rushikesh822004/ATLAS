@@ -164,6 +164,7 @@ async def test_phase4_pricing_and_cloudwatch_snapshot_matching_isolated_db(monke
                 )
                 obj_a = RecoveryObjective(
                     id=uuid4(),
+                    tenant_id="tenant-p4-a",
                     owner_id=admin_a.id,
                     service_name="mumbai-app",
                     max_mttd_seconds=10.0,
@@ -356,7 +357,7 @@ def test_alembic_upgrade_parity_isolated_databases():
                 diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
                 assert diff == []
                 ver = conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar()
-                assert ver == "005_sync_platform_settings"
+                assert ver == "006_aws_enc_tenant_iso"
         finally:
             eng.dispose()
 

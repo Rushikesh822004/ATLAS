@@ -21,7 +21,7 @@ from app.models import (
     InfrastructureSnapshot,
     ResourceRelationship,
 )
-from app.services.aws.client_factory import retry_on_throttle
+from app.services.aws.client_factory import retry_on_throttle, sanitize_aws_error
 
 logger = get_logger(__name__)
 
@@ -397,9 +397,9 @@ class AWSDiscoveryService:
             except KeyError:
                 pass
             except Exception as sub_exc:
-                service_status["ec2:network_acls"] = {"status": _classify_aws_error(sub_exc), "error": str(sub_exc)}
+                service_status["ec2:network_acls"] = {"status": _classify_aws_error(sub_exc), "error": sanitize_aws_error(sub_exc, prefix="EC2 NACL discovery failed")}
         except Exception as exc:
-            service_status["ec2"] = {"status": "access_denied" if "AccessDenied" in str(exc) or "Unauthorized" in str(exc) else "error", "error": str(exc)}
+            service_status["ec2"] = {"status": "access_denied" if "AccessDenied" in str(exc) or "Unauthorized" in str(exc) else "error", "error": sanitize_aws_error(exc, prefix="EC2 discovery failed")}
 
         # ── 2. S3 Buckets ─────────────────────────────────────────────────────
         try:
@@ -444,7 +444,7 @@ class AWSDiscoveryService:
                 })
             service_status["s3"] = {"status": "accessible", "count": len(buckets)}
         except Exception as exc:
-            service_status["s3"] = {"status": "access_denied" if "AccessDenied" in str(exc) else "error", "error": str(exc)}
+            service_status["s3"] = {"status": "access_denied" if "AccessDenied" in str(exc) else "error", "error": sanitize_aws_error(exc, prefix="S3 discovery failed")}
 
         # ── 3. RDS Databases ──────────────────────────────────────────────────
         try:
@@ -482,7 +482,7 @@ class AWSDiscoveryService:
                 })
             service_status["rds"] = {"status": "accessible", "count": len(dbs)}
         except Exception as exc:
-            service_status["rds"] = {"status": "access_denied" if "AccessDenied" in str(exc) else "error", "error": str(exc)}
+            service_status["rds"] = {"status": "access_denied" if "AccessDenied" in str(exc) else "error", "error": sanitize_aws_error(exc, prefix="RDS discovery failed")}
 
         # ── 4. Elastic Load Balancers (ELBv2 / ALB / NLB) ─────────────────────
         try:
@@ -581,9 +581,9 @@ class AWSDiscoveryService:
             except KeyError:
                 pass
             except Exception as sub_exc:
-                service_status["elbv2:listeners"] = {"status": _classify_aws_error(sub_exc), "error": str(sub_exc)}
+                service_status["elbv2:listeners"] = {"status": _classify_aws_error(sub_exc), "error": sanitize_aws_error(sub_exc, prefix="ELBv2 listener discovery failed")}
         except Exception as exc:
-            service_status["elbv2"] = {"status": "access_denied" if "AccessDenied" in str(exc) else "error", "error": str(exc)}
+            service_status["elbv2"] = {"status": "access_denied" if "AccessDenied" in str(exc) else "error", "error": sanitize_aws_error(exc, prefix="ELBv2 discovery failed")}
 
         # ── 5. IAM Roles ──────────────────────────────────────────────────────
         try:
@@ -614,7 +614,7 @@ class AWSDiscoveryService:
                 })
             service_status["iam"] = {"status": "accessible", "count": len(roles)}
         except Exception as exc:
-            service_status["iam"] = {"status": "access_denied" if "AccessDenied" in str(exc) else "error", "error": str(exc)}
+            service_status["iam"] = {"status": "access_denied" if "AccessDenied" in str(exc) else "error", "error": sanitize_aws_error(exc, prefix="IAM discovery failed")}
 
         has_failures = any(v.get("status") != "accessible" for v in service_status.values())
         any_accessible = any(v.get("status") == "accessible" for v in service_status.values())

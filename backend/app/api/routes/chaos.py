@@ -18,9 +18,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.auth import get_current_user, require_role, resolve_user_tenant_id
 from app.api.routes.aws import match_tenant_aws_snapshot
 from app.core.database import get_db
+from app.core.encryption import resolve_aws_external_id
 from app.models import (
     AWSConnection,
     ChangeRequest,
@@ -68,11 +69,9 @@ class RecoveryObjectiveCreate(BaseModel):
 async def _get_tenant_experiment(db: AsyncSession, experiment_id: UUID, tenant_id: str) -> ChaosExperiment | None:
     stmt = (
         select(ChaosExperiment)
-        .outerjoin(User, ChaosExperiment.created_by_id == User.id)
-        .outerjoin(ChangeRequest, ChaosExperiment.change_request_id == ChangeRequest.id)
         .where(
             ChaosExperiment.id == experiment_id,
-            (User.tenant_id == tenant_id) | (ChangeRequest.tenant_id == tenant_id),
+            ChaosExperiment.tenant_id == tenant_id,
         )
         .options(selectinload(ChaosExperiment.recovery_evidence))
     )
@@ -98,14 +97,15 @@ async def get_cloudwatch_recovery_status(
     Connects live tenant-matched CloudWatch metrics to RecoveryProofEngine.
     Preserves UNAVAILABLE METRICS status when no live AWS telemetry or snapshot exists.
     """
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
 
     objective = None
     if objective_id:
         obj_res = await db.execute(
-            select(RecoveryObjective)
-            .join(User, RecoveryObjective.owner_id == User.id)
-            .where(RecoveryObjective.id == objective_id, User.tenant_id == tenant_id)
+            select(RecoveryObjective).where(
+                RecoveryObjective.id == objective_id,
+                RecoveryObjective.tenant_id == tenant_id,
+            )
         )
         objective = obj_res.scalar_one_or_none()
         if not objective:
@@ -136,7 +136,7 @@ async def get_cloudwatch_recovery_status(
         region=conn.region,
         connection_mode=conn.connection_mode,
         role_arn=conn.role_arn,
-        external_id=conn.external_id,
+        external_id=resolve_aws_external_id(conn),
     )
     target_account = check.account_id or conn.account_id
     snap = await match_tenant_aws_snapshot(
@@ -185,11 +185,10 @@ async def list_objectives(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     stmt = (
         select(RecoveryObjective)
-        .join(User, RecoveryObjective.owner_id == User.id)
-        .where(User.tenant_id == tenant_id)
+        .where(RecoveryObjective.tenant_id == tenant_id)
         .order_by(RecoveryObjective.created_at.desc())
     )
     res = await db.execute(stmt)
@@ -213,7 +212,9 @@ async def create_objective(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
+    tenant_id = resolve_user_tenant_id(current_user)
     obj = RecoveryObjective(
+        tenant_id=tenant_id,
         owner_id=current_user.id,
         service_name=req.service_name.strip(),
         max_mttd_seconds=req.max_mttd_seconds,
@@ -239,12 +240,10 @@ async def list_experiments(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     stmt = (
         select(ChaosExperiment)
-        .outerjoin(User, ChaosExperiment.created_by_id == User.id)
-        .outerjoin(ChangeRequest, ChaosExperiment.change_request_id == ChangeRequest.id)
-        .where((User.tenant_id == tenant_id) | (ChangeRequest.tenant_id == tenant_id))
+        .where(ChaosExperiment.tenant_id == tenant_id)
         .options(selectinload(ChaosExperiment.recovery_evidence))
     )
     if change_request_id:
@@ -293,7 +292,7 @@ async def execute_experiment(
     - Strips any untrusted override flags from client parameters.
     - Mode B (`ISOLATED_SANDBOX`) requires explicit `confirm_execution=True` and live Docker daemon.
     """
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     if req.change_request_id:
         cr_res = await db.execute(
             select(ChangeRequest).where(
@@ -346,6 +345,7 @@ async def execute_experiment(
 
     if not req.auto_execute:
         experiment = ChaosExperiment(
+            tenant_id=tenant_id,
             created_by_id=current_user.id,
             change_request_id=req.change_request_id,
             name=req.name,
@@ -392,6 +392,7 @@ async def execute_experiment(
         execution = engine.execute_controlled_simulation(plan)
 
     experiment = ChaosExperiment(
+        tenant_id=tenant_id,
         created_by_id=current_user.id,
         change_request_id=req.change_request_id,
         name=req.name,
@@ -475,7 +476,7 @@ async def execute_staged_experiment(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin", "engineer")),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     experiment = await _get_tenant_experiment(db, experiment_id, tenant_id)
     if not experiment:
         raise HTTPException(status_code=404, detail="Chaos experiment not found")
@@ -600,7 +601,7 @@ async def abort_experiment(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin", "engineer")),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     experiment = await _get_tenant_experiment(db, experiment_id, tenant_id)
     if not experiment:
         raise HTTPException(status_code=404, detail="Chaos experiment not found")
@@ -627,7 +628,7 @@ async def get_recovery_evidence(
     current_user: User = Depends(get_current_user),
 ):
     """Retrieve tenant-scoped recovery evidence clearly labeling SIMULATED vs ISOLATED_SANDBOX."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     experiment = await _get_tenant_experiment(db, experiment_id, tenant_id)
     if not experiment:
         raise HTTPException(status_code=404, detail="Chaos experiment not found")

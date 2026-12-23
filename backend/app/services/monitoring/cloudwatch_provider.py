@@ -8,6 +8,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.services.aws.client_factory import sanitize_aws_error
+
 
 class CloudWatchMetricsProvider:
     """Read-only CloudWatch metrics collector."""
@@ -44,7 +46,7 @@ class CloudWatchMetricsProvider:
         except Exception as exc:
             return {
                 "measurement_type": "UNAVAILABLE METRICS",
-                "reason": f"CloudWatch client unavailable: {exc}",
+                "reason": sanitize_aws_error(exc, prefix="CloudWatch client unavailable"),
                 "metrics": [],
                 "collected_at": now.isoformat(),
             }
@@ -102,7 +104,7 @@ class CloudWatchMetricsProvider:
                         "measurement_type": "LIVE METRICS",
                     })
             except Exception as exc:
-                errors.append(f"{ns}:{metric_name} ({dim_val}): {exc}")
+                errors.append(sanitize_aws_error(exc, prefix=f"{ns}:{metric_name} ({dim_val})"))
 
         if not observed:
             return {

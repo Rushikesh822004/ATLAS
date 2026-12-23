@@ -13,10 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.logging import get_logger
 from app.schemas import HealthResponse, ServiceHealth
 
 router = APIRouter()
 settings = get_settings()
+logger = get_logger(__name__)
 
 
 @router.get("/health", response_model=HealthResponse, summary="Health Check")
@@ -35,7 +37,8 @@ async def health_check(db: AsyncSession = Depends(get_db)):
         latency = (time.perf_counter() - t0) * 1000
         services["database"] = ServiceHealth(status="healthy", latency_ms=round(latency, 2))
     except Exception as exc:
-        services["database"] = ServiceHealth(status="unhealthy", details=str(exc))
+        logger.error("health_database_check_failed", error=type(exc).__name__)
+        services["database"] = ServiceHealth(status="unhealthy", details="Database connectivity check failed")
         overall_healthy = False
 
     return HealthResponse(

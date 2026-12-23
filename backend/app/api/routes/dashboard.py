@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.auth import get_current_user
+from app.api.routes.auth import get_current_user, resolve_user_tenant_id
 from app.core.database import get_db
 from app.models import (
     ChangeAssessment,
@@ -39,7 +39,7 @@ async def get_dashboard_stats(
     """
     Aggregated platform statistics sourced strictly from tenant-scoped database records.
     """
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
 
     # ── Tenant-scoped Infrastructure Resource counts ──────────────────────────
     res_base = (
@@ -76,43 +76,27 @@ async def get_dashboard_stats(
 
     # ── Tenant-scoped Experiment counts ───────────────────────────────────────
     active_experiments = await db.scalar(
-        select(func.count(ChaosExperiment.id))
-        .outerjoin(User, ChaosExperiment.created_by_id == User.id)
-        .outerjoin(ChangeRequest, ChaosExperiment.change_request_id == ChangeRequest.id)
-        .where(
+        select(func.count(ChaosExperiment.id)).where(
+            ChaosExperiment.tenant_id == tenant_id,
             ChaosExperiment.status == ExperimentStatus.RUNNING,
-            (User.tenant_id == tenant_id) | (ChangeRequest.tenant_id == tenant_id),
         )
     ) or 0
 
     # ── Tenant-scoped Resilience Debt ─────────────────────────────────────────
     open_debt = await db.scalar(
-        select(func.count(ResilienceDebt.id))
-        .outerjoin(ChangeRequest, ResilienceDebt.change_request_id == ChangeRequest.id)
-        .outerjoin(User, ResilienceDebt.reported_by_id == User.id)
-        .where(
+        select(func.count(ResilienceDebt.id)).where(
+            ResilienceDebt.tenant_id == tenant_id,
             ResilienceDebt.status.in_([DebtStatus.OPEN, DebtStatus.IN_PROGRESS]),
-            (ChangeRequest.tenant_id == tenant_id) | (User.tenant_id == tenant_id),
         )
     ) or 0
 
     # ── Tenant-scoped Security Findings (includes live AWS findings with change_request_id=None) ──
-    sec_rows = (
-        await db.execute(
-            select(SecurityFinding)
-            .outerjoin(ChangeRequest, SecurityFinding.change_request_id == ChangeRequest.id)
-            .where(
-                SecurityFinding.is_resolved.is_(False),
-                (ChangeRequest.tenant_id == tenant_id) | (SecurityFinding.change_request_id.is_(None)),
-            )
+    security_count = await db.scalar(
+        select(func.count(SecurityFinding.id)).where(
+            SecurityFinding.tenant_id == tenant_id,
+            SecurityFinding.is_resolved.is_(False),
         )
-    ).scalars().all()
-    security_count = sum(
-        1
-        for sf in sec_rows
-        if sf.change_request_id is not None
-        or (isinstance(sf.evidence, dict) and sf.evidence.get("tenant_id") == tenant_id)
-    )
+    ) or 0
 
     # ── Recent active changes ─────────────────────────────────────────────────
     recent_result = await db.execute(

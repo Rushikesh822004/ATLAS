@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.auth import get_current_user
+from app.api.routes.auth import get_current_user, resolve_user_tenant_id
 from app.core.database import get_db
 from app.models import AuditEvent, ChangeAssessment, ChangeRequest, User
 from app.services.cost.cost_engine import CostIntelligenceEngine
@@ -27,7 +27,7 @@ async def search_memory_history(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     stmt = (
         select(ChangeRequest)
         .where(ChangeRequest.tenant_id == tenant_id)
@@ -40,7 +40,13 @@ async def search_memory_history(
         .limit(100)
     )
     if q:
-        stmt = stmt.where(ChangeRequest.title.ilike(f"%{q.strip()}%"))
+        escaped_q = (
+            q.strip()
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        stmt = stmt.where(ChangeRequest.title.ilike(f"%{escaped_q}%", escape="\\"))
 
     res = await db.execute(stmt)
     changes = res.scalars().all()
@@ -76,7 +82,7 @@ async def compare_assessments(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     res = await db.execute(
         select(ChangeRequest)
         .where(
@@ -137,11 +143,10 @@ async def list_audit_events(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
+    tenant_id = resolve_user_tenant_id(current_user)
     stmt = (
         select(AuditEvent)
-        .join(User, AuditEvent.user_id == User.id)
-        .where(User.tenant_id == tenant_id)
+        .where(AuditEvent.tenant_id == tenant_id)
         .options(selectinload(AuditEvent.user))
         .order_by(AuditEvent.occurred_at.desc())
         .limit(limit)

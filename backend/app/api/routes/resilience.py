@@ -11,9 +11,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.auth import get_current_user, require_role
+from app.api.routes.auth import get_current_user, require_role, resolve_user_tenant_id
 from app.core.database import get_db
-from app.models import ChangeRequest, DebtStatus, ResilienceDebt, User, UserRole
+from app.models import DebtStatus, ResilienceDebt, User, UserRole
 from app.schemas import DebtStatusUpdate, ResilienceDebtResponse
 from app.services.audit import record_audit_event
 
@@ -28,13 +28,8 @@ async def list_debt(
     current_user: User = Depends(get_current_user),
 ):
     """List tenant-scoped resilience debt items linked to Change Requests or reported by tenant users."""
-    tenant_id = getattr(current_user, "tenant_id", "default")
-    stmt = (
-        select(ResilienceDebt)
-        .outerjoin(ChangeRequest, ResilienceDebt.change_request_id == ChangeRequest.id)
-        .outerjoin(User, ResilienceDebt.reported_by_id == User.id)
-        .where((ChangeRequest.tenant_id == tenant_id) | (User.tenant_id == tenant_id))
-    )
+    tenant_id = resolve_user_tenant_id(current_user)
+    stmt = select(ResilienceDebt).where(ResilienceDebt.tenant_id == tenant_id)
     if change_request_id:
         stmt = stmt.where(ResilienceDebt.change_request_id == change_request_id)
     if status_filter:
@@ -51,15 +46,10 @@ async def update_debt_status(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin", "engineer", "reviewer")),
 ):
-    tenant_id = getattr(current_user, "tenant_id", "default")
-    stmt = (
-        select(ResilienceDebt)
-        .outerjoin(ChangeRequest, ResilienceDebt.change_request_id == ChangeRequest.id)
-        .outerjoin(User, ResilienceDebt.reported_by_id == User.id)
-        .where(
-            ResilienceDebt.id == debt_id,
-            (ChangeRequest.tenant_id == tenant_id) | (User.tenant_id == tenant_id),
-        )
+    tenant_id = resolve_user_tenant_id(current_user)
+    stmt = select(ResilienceDebt).where(
+        ResilienceDebt.id == debt_id,
+        ResilienceDebt.tenant_id == tenant_id,
     )
     res = await db.execute(stmt)
     debt = res.scalar_one_or_none()

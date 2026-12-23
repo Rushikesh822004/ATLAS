@@ -23,6 +23,7 @@ _VALID_PROD_KWARGS = {
     "SECRET_KEY": "prod-jwt-secret-key-with-sufficient-entropy-32c",
     "ATLAS_IDEMPOTENCY_SECRET": "prod-idempotency-secret-with-entropy-32chars",
     "ATLAS_PASSPORT_SECRET_KEY": "prod-passport-hmac-secret-with-entropy-32c",
+    "ATLAS_DATA_ENCRYPTION_KEY": "cHJvZC1kYXRhLWVuYy1rZXktMzJieXRlcy0wMDAwMDE=",
 }
 
 
