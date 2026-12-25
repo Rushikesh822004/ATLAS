@@ -4,11 +4,12 @@ Manages all environment-based settings with validation.
 """
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent.parent
@@ -18,6 +19,14 @@ DEFAULT_DEV_SECRET_KEY = "atlas-dev-secret-key-CHANGE-IN-PRODUCTION-at-least-32-
 DEFAULT_DEV_IDEMPOTENCY_SECRET = "atlas-dev-idempotency-secret-change-in-prod-32-chars"
 DEFAULT_DEV_PASSPORT_KEY = "atlas-dev-passport-signing-key-CHANGE-IN-PRODUCTION-v1"
 DEFAULT_DEV_DATA_ENCRYPTION_KEY = "YXRsYXMtZGV2LWZlcm5ldC1rZXktMzItYnl0ZXMtMDE="
+BOOTSTRAP_BCRYPT_COST12_REGEX = re.compile(r"^\$2[aby]\$12\$[./A-Za-z0-9]{53}$")
+
+
+def is_valid_bcrypt_cost12_hash(value: str | None) -> bool:
+    """Verify value is a valid 60-character bcrypt Modular Crypt Format hash with cost factor 12."""
+    if not value:
+        return False
+    return bool(BOOTSTRAP_BCRYPT_COST12_REGEX.match(value.strip()))
 
 
 class Settings(BaseSettings):
@@ -26,6 +35,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # ── Application ──────────────────────────────────────────────────────────
@@ -165,6 +175,12 @@ class Settings(BaseSettings):
     RATE_LIMIT_BURST: int = 10
     ATLAS_METRICS_TOKEN: str | None = None
 
+    # ── Temporary One-Time Env-Gated Admin Bootstrap (Option 2) ──────────────
+    ATLAS_BOOTSTRAP_ADMIN_EMAIL: str | None = None
+    ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH: SecretStr | None = None
+    ATLAS_BOOTSTRAP_ADMIN_NAME: str = "ATLAS Administrator"
+    ATLAS_BOOTSTRAP_ADMIN_TENANT_ID: str = "default"
+
     # ── File Upload ───────────────────────────────────────────────────────────
     MAX_UPLOAD_SIZE_MB: int = 10
     UPLOAD_DIR: str = "uploads"
@@ -228,12 +244,63 @@ class Settings(BaseSettings):
             )
         return DEFAULT_DEV_DATA_ENCRYPTION_KEY
 
+    @field_validator("ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH", mode="after")
+    @classmethod
+    def validate_bootstrap_password_hash(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is None:
+            return None
+        raw = v.get_secret_value().strip()
+        if not raw:
+            return None
+        if not is_valid_bcrypt_cost12_hash(raw):
+            raise ValueError(
+                "ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH must be a valid bcrypt cost-12 hash (plaintext or other algorithms/costs are rejected)."
+            )
+        return SecretStr(raw)
+
+    @property
+    def bootstrap_admin_password_hash_value(self) -> str:
+        """Safely unwrap ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH without logging or repr exposure."""
+        if self.ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH is None:
+            return ""
+        if hasattr(self.ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH, "get_secret_value"):
+            return self.ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH.get_secret_value().strip()
+        return str(self.ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH).strip()
+
+    @property
+    def bootstrap_admin_configured(self) -> bool:
+        """True only when both temporary env-gated bootstrap fields are present."""
+        return bool(
+            (self.ATLAS_BOOTSTRAP_ADMIN_EMAIL or "").strip()
+            and self.bootstrap_admin_password_hash_value
+        )
+
     @model_validator(mode="after")
     def validate_production_security(self) -> Settings:
-        """Fail closed in production if debug mode, dev defaults, short secrets, or key reuse occur."""
+        """Fail closed on invalid bootstrap env vars, invalid encryption keys, or insecure production config."""
         # Always validate ATLAS_DATA_ENCRYPTION_KEY format at startup if explicitly provided
         if (self.ATLAS_DATA_ENCRYPTION_KEY or "").strip():
             _ = self.data_encryption_key
+
+        boot_email = (self.ATLAS_BOOTSTRAP_ADMIN_EMAIL or "").strip()
+        boot_hash = self.bootstrap_admin_password_hash_value
+        if bool(boot_email) != bool(boot_hash):
+            raise ValueError(
+                "Both ATLAS_BOOTSTRAP_ADMIN_EMAIL and ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH must be set together."
+            )
+        if boot_email and boot_hash:
+            if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", boot_email):
+                raise ValueError("ATLAS_BOOTSTRAP_ADMIN_EMAIL is not a valid email address.")
+            if not is_valid_bcrypt_cost12_hash(boot_hash):
+                raise ValueError(
+                    "ATLAS_BOOTSTRAP_ADMIN_PASSWORD_HASH must be a valid bcrypt cost-12 hash (plaintext or other algorithms/costs are rejected)."
+                )
+            boot_tenant = (self.ATLAS_BOOTSTRAP_ADMIN_TENANT_ID or "").strip()
+            if not boot_tenant or len(boot_tenant) > 64 or boot_tenant == "__orphaned__":
+                raise ValueError("ATLAS_BOOTSTRAP_ADMIN_TENANT_ID is invalid.")
+            boot_name = (self.ATLAS_BOOTSTRAP_ADMIN_NAME or "").strip()
+            if len(boot_name) < 2 or len(boot_name) > 255:
+                raise ValueError("ATLAS_BOOTSTRAP_ADMIN_NAME must be between 2 and 255 characters.")
 
         if self.ENVIRONMENT.strip().lower() != "production":
             return self

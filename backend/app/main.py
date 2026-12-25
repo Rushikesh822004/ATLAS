@@ -41,8 +41,9 @@ from app.api.routes import (
     users,
 )
 from app.api.routes import settings as settings_route
+from app.cli.bootstrap_admin import bootstrap_first_admin_from_env
 from app.core.config import Settings, get_settings
-from app.core.database import engine, get_db, init_sqlite_wal
+from app.core.database import AsyncSessionLocal, engine, get_db, init_sqlite_wal
 from app.core.logging import get_logger, setup_logging
 from app.core.rate_limit import RateLimiter
 from app.core.security import decode_token
@@ -63,21 +64,38 @@ async def lifespan(app: FastAPI):
         yield
         return
 
-    logger.info("atlas_starting", version=settings.APP_VERSION, port=settings.PORT, environment=settings.ENVIRONMENT)
+    active_settings: Settings = getattr(app.state, "settings", settings)
+    db_engine = getattr(app.state, "engine", engine)
+    session_factory = getattr(app.state, "session_factory", AsyncSessionLocal)
+
+    logger.info(
+        "atlas_starting",
+        version=active_settings.APP_VERSION,
+        port=active_settings.PORT,
+        environment=active_settings.ENVIRONMENT,
+    )
 
     # 1. Initialize SQLite WAL mode safely if SQLite is configured
-    if "sqlite" in settings.DATABASE_URL:
-        init_sqlite_wal(settings.DATABASE_URL)
+    if "sqlite" in active_settings.DATABASE_URL:
+        init_sqlite_wal(active_settings.DATABASE_URL)
 
     # 2. Synchronize database tables
-    async with engine.begin() as conn:
+    async with db_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     logger.info("database_tables_initialized")
+
+    # 3. Temporary env-gated one-time Admin bootstrap (0 DB queries when absent)
+    if active_settings.bootstrap_admin_configured:
+        await bootstrap_first_admin_from_env(
+            active_settings,
+            session_factory=session_factory,
+            allow_existing_users_noop=True,
+        )
 
     yield
 
     logger.info("atlas_shutting_down")
-    await engine.dispose()
+    await db_engine.dispose()
     logger.info("atlas_stopped")
 
 
@@ -124,6 +142,7 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
         openapi_url=None if is_prod else "/api/openapi.json",
         lifespan=lifespan,
     )
+    application.state.settings = active_settings
     application.state.rate_limiter = RateLimiter(redis_url=active_settings.REDIS_URL)
 
     if STATIC_DIR.exists():
