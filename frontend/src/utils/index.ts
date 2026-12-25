@@ -120,21 +120,41 @@ export function formatNumber(n: number): string {
   return n.toLocaleString();
 }
 
+function normalizeValidationMessage(msg: unknown): string {
+  if (typeof msg !== 'string') return '';
+  return msg.replace(/^Value error,\s*/i, '').trim();
+}
+
 /** Extract an understandable human-readable message from an Axios/API error. */
 export function getApiErrorMessage(err: unknown, fallback = 'Request failed. Please try again.'): string {
   if (!err) return fallback;
   const anyErr = err as { response?: { data?: { detail?: unknown; message?: string } }; message?: string };
   const detail = anyErr?.response?.data?.detail;
-  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (typeof detail === 'string' && detail.trim()) return detail.trim();
   if (Array.isArray(detail) && detail.length > 0) {
-    const first = detail[0] as { msg?: string };
-    if (first?.msg) return String(first.msg);
+    const messages = detail
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          return normalizeValidationMessage((item as { msg?: unknown }).msg);
+        }
+        return '';
+      })
+      .filter(Boolean);
+    if (messages.length > 0) return messages.join('; ');
+  }
+  if (detail && typeof detail === 'object') {
+    const detailObj = detail as { msg?: unknown; message?: unknown };
+    const extracted =
+      normalizeValidationMessage(detailObj.msg) ||
+      (typeof detailObj.message === 'string' ? detailObj.message.trim() : '');
+    if (extracted) return extracted;
   }
   if (typeof anyErr?.response?.data?.message === 'string' && anyErr.response.data.message.trim()) {
-    return anyErr.response.data.message;
+    return anyErr.response.data.message.trim();
   }
   if (typeof anyErr?.message === 'string' && anyErr.message.trim()) {
-    return anyErr.message;
+    return anyErr.message.trim();
   }
   return fallback;
 }
