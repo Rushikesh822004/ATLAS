@@ -123,7 +123,9 @@ def test_docker_compose_prod_hardening_structure():
     assert "internal: true" in content
 
 
-def test_postgres_async_sync_url_normalization_and_neon_ssl():
+def test_postgres_async_sync_url_normalization_and_neon_ssl(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_SYNC_URL", raising=False)
     neon_url = "postgresql://user:pass@ep-cool-host.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
     cfg = Settings(ENVIRONMENT="development", DATABASE_URL=neon_url)
     assert cfg.async_database_url == "postgresql+asyncpg://user:pass@ep-cool-host.ap-southeast-1.aws.neon.tech/neondb"
