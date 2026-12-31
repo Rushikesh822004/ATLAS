@@ -35,6 +35,7 @@ def _prod_settings(**overrides) -> Settings:
     base = {
         "ENVIRONMENT": "production",
         "DEBUG": False,
+        "REDIS_URL": "",
         "SECRET_KEY": "prod-jwt-secret-key-with-sufficient-entropy-32c",
         "ATLAS_IDEMPOTENCY_SECRET": "prod-idempotency-secret-with-entropy-32chars",
         "ATLAS_PASSPORT_SECRET_KEY": "prod-passport-hmac-secret-with-entropy-32c",
@@ -257,7 +258,7 @@ async def test_phase5e_health_aws_sanitization_passwords_ilike_and_tenant_helper
     assert "123456789012" not in cw_res["reason"]
 
     # 4. Health sanitization + literal ILIKE wildcard escaping
-    dev_app = create_app(Settings(ENVIRONMENT="development"))
+    dev_app = create_app(Settings(ENVIRONMENT="development", REDIS_URL=""))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         db_path = Path(tmpdir) / "p5e_dev.db"
         engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", echo=False)
