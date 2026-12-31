@@ -1,62 +1,66 @@
-# ATLAS — Developer Setup & Contribution Guide
+# ATLAS — Developer Setup & Workflow Guide
 
 ## 1. Local Environment Prerequisites
 
-Ensure you have the following installed:
-- **Python**: 3.11 or higher
-- **Node.js**: 20.x or higher with `pnpm`
-- **Docker Desktop**: With Linux containers enabled
+- **Python**: `3.11+`
+- **Node.js**: `20.x` (matched by GitHub Actions) with **`pnpm` (`9.x`)**
+- **Docker Desktop** *(optional — only needed for Docker Compose stack or Chaos Mode B container tests)*
 
 ---
 
-## 2. Backend Local Development
+## 2. Backend Local Development (Port `8080` — Matches Frontend Vite Proxy)
 
 ```powershell
+# Recommended one-command Windows bootstrap from repo root:
+.\scripts\setup_windows.ps1
+
+# Or manual virtual environment & server startup:
+cd d:\ATLAS
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+
 cd d:\ATLAS\backend
-
-# 1. Create and activate virtual environment
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-
-# 2. Install dependencies
-pip install -r requirements.txt
-
-# 3. Configure environment
-cp ..\.env.example .env
-
-# 4. Run database migrations
-alembic upgrade head
-
-# 5. Start development server
-uvicorn app.main:app --reload --port 8000
+..\.venv\Scripts\python.exe -m alembic upgrade head
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8080
 ```
+
+*(Note: Running via `docker-compose.yml` exposes the backend on port `8000` with `VITE_API_URL=http://localhost:8000`, while direct local runs use `127.0.0.1:8080` to match `frontend/vite.config.ts`.)*
 
 ---
 
-## 3. Frontend Local Development
+## 3. Frontend Local Development (Port `3000`)
 
 ```powershell
 cd d:\ATLAS\frontend
 
-# 1. Install dependencies
-pnpm install
+# Install locked dependencies
+pnpm install --frozen-lockfile
 
-# 2. Start Vite development server
+# Start Vite development server (proxies /api -> http://127.0.0.1:8080)
 pnpm run dev
 ```
 
-Visit `http://localhost:3000` to interact with the UI.
+Open **`http://localhost:3000/login`** (or use `.\start_atlas.ps1` / `.\stop_atlas.ps1` from repo root).
 
 ---
 
-## 4. Running Automated Tests
+## 4. Running Linters, Typechecks & Automated Tests
+
+All backend unit/security tests create isolated temporary SQLite databases and preserve `data/atlas_persistent.db`:
 
 ```powershell
-# Run backend unit tests
+# Backend lint + full Pytest suite (requires 60%+ coverage)
 cd d:\ATLAS\backend
-pytest -v app/tests/unit
+..\.venv\Scripts\ruff.exe check app
+..\.venv\Scripts\pytest.exe -v app/tests/unit
 
-# Run frontend tests
+# Integration suite over ASGI
+cd d:\ATLAS
+.\.venv\Scripts\python.exe scripts\run_tests.py
+
+# Frontend TypeScript check, Vitest suite & Vite build
 cd d:\ATLAS\frontend
-pnpm run test
+pnpm run typecheck
+pnpm exec vitest run
+pnpm run build
 ```

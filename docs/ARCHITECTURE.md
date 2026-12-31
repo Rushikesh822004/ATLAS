@@ -2,56 +2,100 @@
 
 ## High-Level System Components
 
-- **Frontend SPA (`frontend/`)**: React 18, TypeScript, Vite, Tailwind CSS, React Query, Zustand, React Flow (`DependencyGraphView`), Recharts.
-- **Backend API (`backend/app/`)**: Python 3.11+ FastAPI application (`app.main:app`) on port `8080` (E2E tests isolated on port `8085`).
-- **Database (`backend/app/models/__init__.py`)**: SQLAlchemy 2.x async engine with Alembic migrations (`001`–`004`), supporting PostgreSQL (`docker-compose.yml`) and local SQLite (`data/atlas_persistent.db`) with strict tenant isolation via `tenant_id`.
-- **Policy Source of Truth (`backend/app/core/policy.py`)**: Centralized `RiskAndGovernancePolicy` thresholds (`CRITICAL >= 60`, `HIGH >= 30`, `MEDIUM >= 15`, `LOW >= 5`, dual approval at `>= 30.0`) shared across analyzer, governance gate, passports, CI gate, and frontend.
-- **Standalone Console (`backend/app/static/`)**: Lightweight `/console` view served directly by FastAPI.
-- **Background Worker Skeleton (`backend/app/workers/`)**: Celery configuration (`celery_app.py`, `tasks.py`) stubbed cleanly for optional external Redis/worker deployment; synchronous request lifecycle executes core parsing/analysis directly today.
+- **Frontend SPA (`frontend/`)**: React 18, TypeScript, Vite, Tailwind CSS, TanStack React Query, Zustand (`atlas-auth` auth status flag + `localStorage` access/refresh tokens with single-flight refresh rotation), React Flow (`DependencyGraphView`), Recharts, and top-level `ErrorBoundary` wrapping `<Routes>`.
+- **Backend API (`backend/app/`)**: Python 3.11+ FastAPI (`app.main:create_app`), listening on port `8080` locally (Docker builds bind `${PORT:-8000}`), protected by CORS allowlists, CSP/HSTS/security headers, Redis/in-memory rate limiting (`RateLimiter`), and structured `structlog` logging.
+- **Database (`backend/app/models/__init__.py`)**: Async SQLAlchemy 2.x ORM defining **21 application tables** across **6 sequential Alembic migrations** (`001_initial_19_models` through `006_aws_enc_tenant_iso`), supporting **Neon PostgreSQL** (`asyncpg` + TLS, `psycopg2` for Alembic) in production and SQLite (`data/atlas_persistent.db`) for local development.
+- **Policy Source of Truth (`backend/app/core/policy.py`)**: Centralized `RiskAndGovernancePolicy` thresholds (`CRITICAL >= 60`, `HIGH >= 30`, `MEDIUM >= 15`, `LOW >= 5`, dual reviewer requirement at `>= 30.0`) shared across Consequence Engine, Security gate, Passports, CI Gate, and UI.
+- **Production Hosting Topology**: Cloudflare Pages (`https://atlas-87r.pages.dev`) serves the Vite bundle -> Render Free (`https://atlas-api-dqfn.onrender.com`) runs 1 Uvicorn worker -> Neon PostgreSQL handles persistent state; one-time production Admin creation uses `backend/app/cli/bootstrap_admin.py` (PostgreSQL advisory lock `728391045`).
+- **Background Worker Skeleton (`backend/app/workers/`)**: Celery configuration (`celery_app.py`, `tasks.py`) stubbed for future asynchronous queues; synchronous FastAPI handlers execute core parsing and analysis today.
+- **Legacy Static Console (`backend/app/static/`)**: Mounted at `/static`; legacy prototype `/console` interface retained without updates (the React SPA is the primary authenticated interface).
 
 ---
 
 ## Connected End-to-End Pipeline
 
-Every stage operates against the same persisted `ChangeRequest` (`change_id`) and downstream linked tables in PostgreSQL/SQLite:
+Every module operates against the persisted tenant-scoped `ChangeRequest` (`change_id`) and linked database entities:
 
+```mermaid
+flowchart TB
+    Client["Browser Client"] -->|HTTPS| Frontend["Frontend Layer: Cloudflare Pages SPA (React 18 + Vite)"]
+    Gate["GitHub Actions CLI (atlas-gate.yml -> atlas_ci_gate.py)"] -->|"POST /api/v1/ci/evaluate (Static Bearer ATLAS_API_TOKEN)"| APILayer
+    Frontend -->|"REST /api/v1/* (Browser JWT + Refresh Rotation)"| APILayer
+
+    subgraph Backend["Backend Service: Render Web Service (FastAPI + 1 Uvicorn Worker)"]
+        APILayer["API Layer (19 Route Modules, Pydantic Validation, CORS, Headers)"]
+        Auth["Auth & RBAC Layer (JWT Validation, require_role, ci.py Admin Check for Auto-Passport, tenant_id)"]
+        Ingest["Sync Ingestion & Core Analysis (Parser -> Graph -> Consequence Engine + Initial Cost/Security/Debt)"]
+        Modules["On-Demand Endpoints (Simulator, Chaos & Recovery Proof, Resilience Debt, Passports, Governance)"]
+
+        APILayer --> Auth
+        Auth --> Ingest
+        Auth --> Modules
+    end
+
+    Ingest -->|"SQLAlchemy 2 Async + TLS (asyncpg)"| DB[("Neon PostgreSQL (Prod) / SQLite WAL (Dev)")]
+    Modules -->|"SQLAlchemy 2 Async + TLS (asyncpg)"| DB
+
+    subgraph Optional["Optional External & Host Integrations"]
+        AWS["AWS Read-Only APIs (Boto3 STS AssumeRole)"]
+        Redis["Redis (Rate Limits; In-Memory Fallback)"]
+        Docker["Local Docker Daemon (Chaos Mode B)"]
+        Celery["Celery Worker Skeleton (Stubbed/Planned)"]
+    end
+
+    APILayer -.->|"Optional"| Redis
+    Modules -.->|"Connected Role ARN"| AWS
+    Modules -.->|"Mode B only"| Docker
+    Backend -.->|"Planned async worker"| Celery
 ```
-Terraform Plan JSON (upload, Scenarios A–E, or Guided Demo)
-   │
-   ▼  [Module 01: TerraformPlanParser]
-Parsed Resources + Actions + Sensitive Redaction + Dual-Digest Checksum
-   │
-   ├──▶ [Module 02: DependencyGraphEngine (NetworkX)]
-   │      Explicit Terraform reference edges (is_inferred=false)
-   │      Scoped type-rule edges (is_inferred=true)
-   │      Articulation-point SPOF detection & BFS Blast Radius
-   │
-   ├──▶ [Module 08: CostIntelligenceEngine]
-   │      Static US-East-1 reference pricing (2024-11-15), 730 hr/mo
-   │      Regional multipliers, BEFORE/AFTER deltas, Anomaly alerts
-   │
-   ▼  [Module 03 & 09: ConsequenceAnalyzer]
-6-Category Risk Findings + SEC-001..SEC-005 Findings + Resilience Debt Items
-   │
-   ├──▶ [Module 04: CounterfactualSimulator] (Optional linked what-if comparison)
-   ├──▶ [Module 05 & 06: Chaos & Recovery Proof] (Mode A Simulated / Mode B Docker Sandbox)
-   ├──▶ [Module 07: ResilienceDebt Ledger] (Open -> In Progress -> Resolved / Accepted Risk)
-   ├──▶ [Module 10: Infrastructure Memory & Audit Log] (Snapshots, Comparisons, AuditEvent)
-   │
-   ▼  [Module 11: PassportGenerator]
-Canonical JSON + SHA-256 + Server HMAC-SHA256 + Pure-Python PDF + Tamper Check
-   │
-   ▼  [Module 12: GovernanceEngine]
-RBAC Human Sign-off Gate (1 reviewer < 30 risk; 2 distinct reviewers >= 30 or High/Critical)
+
+---
+
+## Database Entity Relationship Overview (All 21 Tables — Verified Foreign Keys)
+
+```mermaid
+erDiagram
+    users ||--o{ revoked_token_families : "owns_family"
+    users ||--o{ revoked_tokens : "revokes"
+    revoked_token_families |o--o{ revoked_tokens : "groups"
+    users |o--o{ aws_connections : "created_by"
+    users |o--o{ tenant_platform_settings : "updated_by_id"
+    users |o--o{ infrastructure_snapshots : "created_by_id"
+    users |o--o{ audit_events : "user_id"
+    infrastructure_snapshots ||--o{ infrastructure_resources : "snapshot_id"
+    infrastructure_resources ||--o{ resource_relationships : "source_resource_id"
+    infrastructure_resources ||--o{ resource_relationships : "target_resource_id"
+    infrastructure_resources |o--o{ cost_observations : "resource_id"
+    users |o--o{ change_requests : "created_by_id"
+    infrastructure_snapshots |o--o{ change_requests : "snapshot_id"
+    change_requests |o--o{ change_requests : "parent_change_id"
+    change_requests ||--o| change_assessments : "change_request_id"
+    change_assessments ||--o{ risk_findings : "assessment_id"
+    change_requests |o--o{ simulation_scenarios : "change_request_id"
+    users |o--o{ simulation_scenarios : "created_by_id"
+    change_requests |o--o{ chaos_experiments : "change_request_id"
+    users |o--o{ chaos_experiments : "executed_by_id"
+    users |o--o{ recovery_objectives : "owner_id"
+    chaos_experiments ||--o{ recovery_evidence : "experiment_id"
+    recovery_objectives |o--o{ recovery_evidence : "objective_id"
+    change_requests |o--o{ resilience_debt : "change_request_id"
+    users |o--o{ resilience_debt : "assigned_to_id"
+    change_requests |o--o{ security_findings : "change_request_id"
+    change_requests ||--o| consequence_passports : "change_request_id"
+    users |o--o{ consequence_passports : "issued_by_id"
+    consequence_passports ||--o{ approval_records : "passport_id"
+    users |o--o{ approval_records : "reviewer_id"
 ```
 
 ---
 
 ## Repository Directory Map
 
-- `backend/app/api/routes/` — FastAPI endpoints organized by domain module
-- `backend/app/services/` — Core analytical engines (`aws/`, `discovery/`, `graph/`, `consequence/`, `simulation/`, `chaos/`, `recovery/`, `cost/`, `monitoring/`, `passport/`, `governance/`, `audit.py`, `demo_scenarios.py`)
-- `backend/migrations/versions/` — Schema migrations (`001_initial_19_models`, `002_add_accepted_at_to_resilience_debt`, `003_add_tenant_id_to_infrastructure_snapshots`, `004_aws_connections`)
-- `frontend/src/pages/` — 14 React SPA screens (`/welcome`, `/dashboard`, `/changes`, `/changes/:id`, `/infrastructure` [incl. AWS Connection tab], `/simulator`, `/chaos`, `/resilience`, `/cost`, `/security`, `/passports`, `/governance`, `/settings`, `/login`)
-- `.github/workflows/atlas-gate.yml` & `scripts/atlas_ci_gate.py` — CI/CD governance gate uploading Passport artifacts without running `terraform apply`
-- `scripts/` — Windows setup/test/seed/E2E isolation scripts (`setup_windows.ps1`, `run_tests.py`, `setup_e2e_db.py`, `start_e2e_backend.py`)
+- `backend/app/api/routes/` — 19 domain routers (`auth`, `users`, `settings`, `dashboard`, `aws`, `ci`, `infrastructure`, `changes`, `graph`, `assessments`, `simulations`, `chaos`, `passports`, `governance`, `resilience`, `security`, `cost`, `memory`, `health`)
+- `backend/app/services/` — Core engines (`aws/`, `discovery/`, `graph/`, `consequence/`, `simulation/`, `chaos/`, `recovery/`, `cost/`, `monitoring/`, `passport/`, `governance/`, `audit.py`, `demo_scenarios.py`)
+- `backend/app/cli/` — Secure advisory-locked Admin bootstrap CLI (`bootstrap_admin.py`)
+- `backend/migrations/versions/` — Alembic migrations `001` through `006` (`006_aws_encryption_and_tenant_isolation.py` latest)
+- `frontend/src/pages/` — 14 React SPA screens (`/welcome`, `/dashboard`, `/changes`, `/changes/:id`, `/infrastructure`, `/simulator`, `/chaos`, `/resilience`, `/cost`, `/security`, `/passports`, `/governance`, `/settings`, `/login`)
+- `frontend/src/components/common/` — Shared UI guardrails (`ErrorBoundary`, `ModuleGuide`, `TermTooltip`)
+- `.github/workflows/` — Verification CI (`ci.yml`) and PR Terraform Consequence Gate (`atlas-gate.yml` -> `scripts/atlas_ci_gate.py`)
+- `scripts/` — Setup, CI gate CLI, seed data, unittest integration runner (`run_tests.py`), and Playwright isolation helpers (`setup_e2e_db.py`, `start_e2e_backend.py`)
