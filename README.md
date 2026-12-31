@@ -2,7 +2,7 @@
 
 > *"Know the consequences before you change the cloud."*
 
-[![CI](https://github.com/atlas-cloud/atlas/actions/workflows/ci.yml/badge.svg)](https://github.com/atlas-cloud/atlas/actions/workflows/ci.yml)
+[![CI](https://github.com/Rushikesh822004/ATLAS/actions/workflows/ci.yml/badge.svg)](https://github.com/Rushikesh822004/ATLAS/actions/workflows/ci.yml)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.11+-009688.svg)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/Frontend-React%2018%20%7C%20TypeScript%20%7C%20Vite-61DAFB.svg)](https://react.dev/)
 [![Docker Compose](https://img.shields.io/badge/DevOps-Docker%20Compose-2496ED.svg)](https://docs.docker.com/compose/)
