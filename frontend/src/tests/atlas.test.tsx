@@ -8,6 +8,7 @@ import {
   formatHealthError,
   formatLoginError,
   isLoginDisabled,
+  isTransientConnectionError,
   LoginPage,
   runStartupHealthCheck,
 } from '../pages/LoginPage'
@@ -109,18 +110,21 @@ describe('ATLAS Frontend Utilities & Glossary Components', () => {
     )
   })
 
-  it('handles startup health states, timeouts, retry flow, and timeout budgets cleanly', async () => {
+  it('renders login page immediately without blocking Sign In during background health checks', async () => {
     expect(DEFAULT_API_TIMEOUT_MS).toBe(30000)
     expect(client.defaults.timeout).toBe(30000)
     expect(STARTUP_HEALTH_TIMEOUT_MS).toBe(65000)
     expect(AUTH_LOGIN_TIMEOUT_MS).toBe(65000)
 
-    expect(isLoginDisabled('checking', false)).toBe(true)
-    expect(isLoginDisabled('unhealthy', false)).toBe(true)
-    expect(isLoginDisabled('healthy', true)).toBe(true)
-    expect(isLoginDisabled('healthy', false)).toBe(false)
+    // Only disables Sign In while an auth request is actively in flight
+    expect(isLoginDisabled(false)).toBe(false)
+    expect(isLoginDisabled(true)).toBe(true)
 
-    // Backend starting state disables login and displays wake-up notice
+    expect(isTransientConnectionError({ code: 'ECONNABORTED' })).toBe(true)
+    expect(isTransientConnectionError({ response: { status: 503 } })).toBe(true)
+    expect(isTransientConnectionError({ response: { status: 401 } })).toBe(false)
+
+    // Checking state shows subtle indicator while keeping form inputs and Sign In interactive
     const checkingHtml = renderToStaticMarkup(
       React.createElement(
         MemoryRouter,
@@ -128,10 +132,12 @@ describe('ATLAS Frontend Utilities & Glossary Components', () => {
         React.createElement(LoginPage, { initialBackendStatus: 'checking', skipAutoHealthCheck: true })
       )
     )
-    expect(checkingHtml).toContain('Starting ATLAS backend...')
-    expect(checkingHtml).toContain('disabled=""')
+    expect(checkingHtml).toContain('Connecting...')
+    expect(checkingHtml).not.toContain('Starting ATLAS backend...')
+    expect(checkingHtml).toContain('Sign In')
+    expect(checkingHtml).not.toContain('disabled=""')
 
-    // Healthy backend enables login
+    // Healthy backend displays subtle online indicator
     const healthyHtml = renderToStaticMarkup(
       React.createElement(
         MemoryRouter,
@@ -139,10 +145,10 @@ describe('ATLAS Frontend Utilities & Glossary Components', () => {
         React.createElement(LoginPage, { initialBackendStatus: 'healthy', skipAutoHealthCheck: true })
       )
     )
-    expect(healthyHtml).toContain('Backend connected and healthy')
+    expect(healthyHtml).toContain('Service online')
     expect(healthyHtml).not.toContain('disabled=""')
 
-    // Health-check failure & timeout show retry button with login disabled
+    // Unhealthy background health check shows compact retry control without blocking form submission
     const timeoutErrMsg = formatHealthError({ code: 'ECONNABORTED', message: 'timeout of 65000ms exceeded' })
     expect(timeoutErrMsg).toContain('timed out')
     expect(timeoutErrMsg).not.toContain('port 8080')
@@ -157,9 +163,8 @@ describe('ATLAS Frontend Utilities & Glossary Components', () => {
         })
       )
     )
-    expect(unhealthyHtml).toContain(timeoutErrMsg)
-    expect(unhealthyHtml).toContain('Retry Health Check')
-    expect(unhealthyHtml).toContain('disabled=""')
+    expect(unhealthyHtml).toContain('Retry check')
+    expect(unhealthyHtml).not.toContain('disabled=""')
 
     // Retry transition: first call times out, second call returns healthy
     const mockHealthCheck = vi
