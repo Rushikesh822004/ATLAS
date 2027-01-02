@@ -1,9 +1,22 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import React from 'react'
+import { MemoryRouter } from 'react-router-dom'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ATLAS_GLOSSARY, TermTooltip } from '../components/common/TermTooltip'
 import { ModuleGuide } from '../components/common/ModuleGuide'
-import { formatLoginError } from '../pages/LoginPage'
+import {
+  formatHealthError,
+  formatLoginError,
+  isLoginDisabled,
+  LoginPage,
+  runStartupHealthCheck,
+} from '../pages/LoginPage'
+import {
+  AUTH_LOGIN_TIMEOUT_MS,
+  client,
+  DEFAULT_API_TIMEOUT_MS,
+  STARTUP_HEALTH_TIMEOUT_MS,
+} from '../services/api'
 import { getVisibleNavItems } from '../layouts/MainLayout'
 import { computeTopologicalLayout } from '../components/graph/DependencyGraphView'
 import { formatSecurityRulePort } from '../pages/SecurityPage'
@@ -72,15 +85,99 @@ describe('ATLAS Frontend Utilities & Glossary Components', () => {
     expect(html).toContain('How to use it')
   })
 
-  it('distinguishes invalid credentials from backend-unreachable 500 errors in formatLoginError', () => {
+  it('distinguishes login errors cleanly without hardcoded port 8080 messages', () => {
     expect(
       formatLoginError({ response: { status: 401, data: { detail: 'Incorrect email or password' } } })
     ).toBe('Incorrect email or password')
-    expect(formatLoginError({ response: { status: 500, data: '' } })).toContain('port 8080')
-    expect(formatLoginError(new Error('Network Error'))).toContain('port 8080')
+    expect(formatLoginError({ response: { status: 401, data: {} } })).toBe(
+      'Invalid email or password.'
+    )
+    expect(
+      formatLoginError({
+        response: { status: 422, data: { detail: [{ msg: 'value is not a valid email address' }] } },
+      })
+    ).toBe('value is not a valid email address')
+    expect(formatLoginError({ code: 'ECONNABORTED', message: 'timeout of 65000ms exceeded' })).toContain(
+      'timed out'
+    )
+    expect(formatLoginError({ response: { status: 502, data: '' } })).toContain('waking up')
+    expect(formatLoginError({ response: { status: 503, data: '' } })).toContain('HTTP 503')
+    expect(formatLoginError({ response: { status: 500, data: '' } })).toContain('server error')
+    expect(formatLoginError(new Error('Network Error'))).not.toContain('port 8080')
     expect(formatLoginError({ response: { status: 400, data: {} } })).toBe(
       'Login failed. Check your credentials.'
     )
+  })
+
+  it('handles startup health states, timeouts, retry flow, and timeout budgets cleanly', async () => {
+    expect(DEFAULT_API_TIMEOUT_MS).toBe(30000)
+    expect(client.defaults.timeout).toBe(30000)
+    expect(STARTUP_HEALTH_TIMEOUT_MS).toBe(65000)
+    expect(AUTH_LOGIN_TIMEOUT_MS).toBe(65000)
+
+    expect(isLoginDisabled('checking', false)).toBe(true)
+    expect(isLoginDisabled('unhealthy', false)).toBe(true)
+    expect(isLoginDisabled('healthy', true)).toBe(true)
+    expect(isLoginDisabled('healthy', false)).toBe(false)
+
+    // Backend starting state disables login and displays wake-up notice
+    const checkingHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(LoginPage, { initialBackendStatus: 'checking', skipAutoHealthCheck: true })
+      )
+    )
+    expect(checkingHtml).toContain('Starting ATLAS backend...')
+    expect(checkingHtml).toContain('disabled=""')
+
+    // Healthy backend enables login
+    const healthyHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(LoginPage, { initialBackendStatus: 'healthy', skipAutoHealthCheck: true })
+      )
+    )
+    expect(healthyHtml).toContain('Backend connected and healthy')
+    expect(healthyHtml).not.toContain('disabled=""')
+
+    // Health-check failure & timeout show retry button with login disabled
+    const timeoutErrMsg = formatHealthError({ code: 'ECONNABORTED', message: 'timeout of 65000ms exceeded' })
+    expect(timeoutErrMsg).toContain('timed out')
+    expect(timeoutErrMsg).not.toContain('port 8080')
+    const unhealthyHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(LoginPage, {
+          initialBackendStatus: 'unhealthy',
+          initialHealthError: timeoutErrMsg,
+          skipAutoHealthCheck: true,
+        })
+      )
+    )
+    expect(unhealthyHtml).toContain(timeoutErrMsg)
+    expect(unhealthyHtml).toContain('Retry Health Check')
+    expect(unhealthyHtml).toContain('disabled=""')
+
+    // Retry transition: first call times out, second call returns healthy
+    const mockHealthCheck = vi
+      .fn()
+      .mockRejectedValueOnce({ code: 'ECONNABORTED', message: 'timeout of 65000ms exceeded' })
+      .mockResolvedValueOnce({ status: 'healthy' })
+    const firstAttempt = await runStartupHealthCheck(mockHealthCheck)
+    expect(firstAttempt.ok).toBe(false)
+    if (!firstAttempt.ok) {
+      expect(firstAttempt.error).toContain('timed out')
+    }
+    const retryAttempt = await runStartupHealthCheck(mockHealthCheck)
+    expect(retryAttempt).toEqual({ ok: true })
+    expect(mockHealthCheck).toHaveBeenCalledTimes(2)
+    expect(mockHealthCheck).toHaveBeenCalledWith({
+      timeout: STARTUP_HEALTH_TIMEOUT_MS,
+      signal: undefined,
+    })
   })
 
   it('filters Admin-only navigation items properly in getVisibleNavItems', () => {

@@ -717,7 +717,7 @@ export function SettingsPage() {
           <div className="p-3 rounded bg-red-500/10 border border-red-500/20 text-xs text-red-300 flex items-center justify-between gap-2" data-testid="settings-health-error">
             <span className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-              Backend health check failed. Verify the API server is running on port 8080.
+              Backend health check failed. Verify the ATLAS backend API is running and reachable.
             </span>
             <button type="button" onClick={() => refetchHealth()} className="btn-secondary text-[11px] py-1 px-2.5 flex items-center gap-1">
               <RefreshCw className="w-3 h-3" /> Retry

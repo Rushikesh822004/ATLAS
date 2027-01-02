@@ -79,10 +79,14 @@ export function registerAuthLifecycleHandlers(handlers: AuthLifecycleHandlers): 
   lifecycleHandlers = handlers;
 }
 
+export const DEFAULT_API_TIMEOUT_MS = 30000;
+export const STARTUP_HEALTH_TIMEOUT_MS = 65000;
+export const AUTH_LOGIN_TIMEOUT_MS = 65000;
+
 export const client: AxiosInstance = axios.create({
   baseURL: `${BASE_URL}${API_PREFIX}`,
   headers: { 'Content-Type': 'application/json' },
-  timeout: 30000,
+  timeout: DEFAULT_API_TIMEOUT_MS,
 });
 
 client.interceptors.request.use((config) => {
@@ -164,7 +168,7 @@ client.interceptors.response.use(
 
 export const authApi = {
   login: async (email: string, password: string): Promise<TokenResponse> => {
-    const res = await client.post('/auth/login', { email, password });
+    const res = await client.post('/auth/login', { email, password }, { timeout: AUTH_LOGIN_TIMEOUT_MS });
     return res.data;
   },
   refresh: async (refreshToken: string): Promise<TokenResponse> => {
@@ -227,8 +231,11 @@ export const dashboardApi = {
 };
 
 export const healthApi = {
-  check: async (): Promise<HealthResponse> => {
-    const res = await client.get('/health');
+  check: async (options?: { timeout?: number; signal?: AbortSignal }): Promise<HealthResponse> => {
+    const res = await client.get('/health', {
+      timeout: options?.timeout ?? STARTUP_HEALTH_TIMEOUT_MS,
+      signal: options?.signal,
+    });
     return res.data;
   },
 };
